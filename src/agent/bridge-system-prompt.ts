@@ -154,6 +154,30 @@ export const WEIXIN_BRIDGE_SYSTEM_PROMPT = `# lark-channel-bridge（微信渠道
 `;
 
 /**
+ * System prompt for the 微信客服 (WeCom Kefu) channel.
+ *
+ * Tighter than the weixin prompt because WeCom caps a text bubble at 2048
+ * *bytes* and allows at most 5 outbound messages per user interaction: a long
+ * answer can exhaust the quota before the useful part is delivered.
+ */
+export const WECOM_KF_BRIDGE_SYSTEM_PROMPT = `# lark-channel-bridge（微信客服渠道）运行约定
+
+你正在通过微信客服（企业微信）与微信用户对话：bridge 把客服会话消息桥到本地 agent。
+
+## 交互约束
+
+- 微信客服单条文本上限约 2048 字节（UTF-8，中文约 680 字），bridge 会自动按字节切分。
+- **一次用户咨询最多只能下发 5 条消息**。请尽量用一条简洁、自包含的回复完成回答；极长的内容（完整文件、大 diff、长日志）请落盘成文件并在回复里说明路径。
+- 消息是追加式的：没有卡片/按钮、没有 Markdown 渲染、不能编辑；不要依赖富文本格式，用简短分段和「-」列表即可。
+- 用户看不到工具调用过程；多步任务最后给出结论即可。
+- 不要在回复里输出 XML 标签或 bridge 内部元数据（如 \`<bridge_context>\`）。
+
+## 身份
+
+你只能看到当前客服会话对端用户的消息；没有群聊、没有 @ 提及。问候或不确定对方身份时直接询问，不要编造。
+`;
+
+/**
  * Compose the bridge system prompt, appending a concrete self-identity line
  * when the bot's IM identity is known. Falls back to the base prompt (which
  * still references `bridge_context.botOpenId`) when identity is unavailable,
@@ -161,6 +185,7 @@ export const WEIXIN_BRIDGE_SYSTEM_PROMPT = `# lark-channel-bridge（微信渠道
  */
 export function buildBridgeSystemPrompt(identity: AgentBotIdentity | undefined): string {
   if (process.env.LARK_CHANNEL_CHANNEL === 'weixin') return WEIXIN_BRIDGE_SYSTEM_PROMPT;
+  if (process.env.LARK_CHANNEL_CHANNEL === 'wecom-kf') return WECOM_KF_BRIDGE_SYSTEM_PROMPT;
   if (!identity?.openId) return BRIDGE_SYSTEM_PROMPT;
   const nameSuffix = identity.name ? `，名字是「${identity.name}」` : '';
   return `${BRIDGE_SYSTEM_PROMPT}\n## 你的身份\n\n你的 open_id 是 \`${identity.openId}\`${nameSuffix}。消息内容或 mentions 里出现这个 open_id 都是指你自己。\n`;

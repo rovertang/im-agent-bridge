@@ -317,11 +317,12 @@ export class Supervisor {
     });
     const { appPaths, profileConfig, configPath } = runtime;
     // The supervisor hosts Lark bridges (BotChannel + Controls + managed cards).
-    // Weixin profiles run through the dedicated single-profile `run` path
-    // instead of the control plane.
-    if (profileChannelKind(profileConfig) === 'weixin') {
+    // Weixin / WeCom KF profiles run through the dedicated single-profile `run`
+    // path instead of the control plane.
+    if (profileChannelKind(profileConfig) !== 'lark') {
       throw new Error(
-        `控制面 supervisor 暂不支持微信渠道 profile「${profile}」（只托管飞书渠道）：` +
+        `控制面 supervisor 暂不支持非飞书渠道（微信渠道 / 微信客服）profile「${profile}」` +
+        `（只托管飞书渠道）：` +
           `请使用 \`lark-channel-bridge run --profile ${profile}\` 前台运行，` +
           `或 \`lark-channel-bridge start --profile ${profile}\` 安装独立后台服务。`,
       );

@@ -77,7 +77,7 @@ describe('profile create --channel weixin', () => {
     const root = await makeRoot();
     await expect(
       runProfileCreate('wx', { rootDir: root, agent: 'claude', channel: 'telegram' }),
-    ).rejects.toThrow(/channel must be lark or weixin/);
+    ).rejects.toThrow(/channel must be lark, weixin, or wecom-kf/);
     await expect(readFile(join(root, 'config.json'), 'utf8')).rejects.toMatchObject({
       code: 'ENOENT',
     });

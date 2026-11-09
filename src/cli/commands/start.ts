@@ -53,6 +53,10 @@ import {
 } from '../../runtime/profile-runtime';
 import { startWeixinProfile, type WeixinProfileHandle } from '../../runtime/weixin-profile';
 import {
+  startWecomKfProfile,
+  type WecomKfProfileHandle,
+} from '../../runtime/wecom-kf-profile';
+import {
   assertReconnectAgentKindUnchanged,
   checkRuntimeAgentAvailability,
   createRuntimeAgent,
@@ -142,6 +146,10 @@ async function runClassic(opts: StartOptions): Promise<void> {
   });
   const { configPath, appPaths } = runtime;
   configureLogger({ logsDir: appPaths.logsDir });
+  if (profileChannelKind(runtime.profileConfig) === 'wecom-kf') {
+    await runWecomKfClassic(runtime, opts);
+    return;
+  }
   if (profileChannelKind(runtime.profileConfig) === 'weixin') {
     await runWeixinClassic(runtime, opts);
     return;
@@ -210,6 +218,38 @@ async function runWeixinClassic(runtime: ProfileRuntime, opts: StartOptions): Pr
 }
 
 /**
+ * Foreground run for a `wecom-kf` profile: no Feishu app credentials and no
+ * supervisor control plane — the callback transport plus the KF session runner,
+ * held alive until a terminal signal arrives.
+ */
+async function runWecomKfClassic(runtime: ProfileRuntime, opts: StartOptions): Promise<void> {
+  await gcOldLogs();
+  let handle: WecomKfProfileHandle | undefined;
+  // Same lock-conflict UX as the lark path: offer to stop the holder and retry.
+  for (;;) {
+    try {
+      handle = await startWecomKfProfile(runtime);
+      break;
+    } catch (err) {
+      const action = await handleRuntimeLockConflict(err, opts);
+      if (action === 'retry') continue;
+      if (action === 'cancel') {
+        process.exit(0);
+      }
+      throw err;
+    }
+  }
+  if (!handle) throw new Error('微信客服 transport did not start');
+  console.log(
+    `✓ profile「${runtime.profile}」微信客服渠道已上线（文本对话 + /help /new /stop /status）`,
+  );
+  console.log('  在微信客服会话里直接发消息即可；Ctrl-C 退出。');
+  const signal = await waitForShutdownSignal();
+  console.log(`\n收到 ${signal}，正在关闭微信客服渠道...`);
+  await handle.stop();
+}
+
+/**
  * Park until SIGINT/SIGTERM; resolves with the signal that fired.
  *
  * A signal listener alone does not keep Node's event loop alive, so the
@@ -243,9 +283,9 @@ async function runSupervisorConsole(opts: StartOptions): Promise<void> {
     allowBootstrap: true,
     handleActiveBridgeMigrationConflict: migrationConflictHandler,
   });
-  if (profileChannelKind(runtime.profileConfig) === 'weixin') {
+  if (profileChannelKind(runtime.profileConfig) !== 'lark') {
     throw new Error(
-      '微信渠道 profile 暂不支持机器级控制面（--web-ui 只托管飞书渠道）：' +
+      '非飞书渠道（微信渠道 / 微信客服）profile 暂不支持机器级控制面（--web-ui 只托管飞书渠道）：' +
         `请使用 \`lark-channel-bridge run --profile ${runtime.profile}\` 前台运行，` +
         `或 \`lark-channel-bridge start --profile ${runtime.profile}\` 安装独立后台服务。`,
     );

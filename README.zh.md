@@ -1,6 +1,7 @@
 # im-agent-bridge
 
-把 IM 聊天接到本机的编程助手上：支持 **飞书 / Lark** 与 **微信 iLink（ClawBot）** 两条通路，后端可以是
+把 IM 聊天接到本机的编程助手上：支持 **飞书 / Lark**、**微信 iLink（ClawBot）** 与 **微信客服（WeCom Kefu）**
+三条通路，后端可以是
 **Claude Code**、**Codex CLI** 或 **DeepSeek Harness（DSH）**。一条聊天消息会变成一次本机 agent 运行，
 运行事件渲染回聊天，会话按聊天作用域持久化。
 
@@ -18,21 +19,23 @@
   provider / 模型通过生成的 `--patch` 覆盖文件传递，API Key 留在 DSH 自己的凭据存储里——bridge 不复制密钥。
 - **微信 iLink 渠道。** 与飞书并列的第二条通路：私聊文本、typing 提示、引用上下文、进度消息、发送限流，
   以及温和的会话轮次提醒。
-- **渠道抽象（`ChannelPort`）。** 飞书与微信是同一套端口的两个实现，以后加第三种 IM 是小范围改动。
+- **微信客服（WeCom Kefu）渠道。** 第三条通路：微信用户从客服链接进入会话，企业微信把事件回调到本机
+  bridge，bridge 拉取消息交给 agent，再用 `kf/send_msg` 回复。适合对外提供"扫码即用"的客服入口。
+- **渠道抽象（`ChannelPort`）。** 飞书、微信、微信客服是同一套端口的三个实现，以后加第四种 IM 是小范围改动。
 
-## 两条通路，互相独立
+## 三条通路，互相独立
 
-| 维度 | 飞书 / Lark | 微信 iLink |
-|---|---|---|
-| 绑定方式 | 扫码创建 PersonalAgent 应用，或已有 App ID + Secret | 终端扫码登录 ClawBot 账号 |
-| 传输 | WebSocket | HTTP 长轮询 |
-| 消息形态 | 卡片、markdown、流式、撤回、reaction | 纯文本、append-only、typing |
-| 聊天命令 | 完整命令集：`/new`、`/cd`、`/ws`、`/status`、`/config`、`/invite`、`/stop` 等 | `/help`、`/new`、`/reset`、`/stop`、`/status` |
-| 群聊与文档 | 群聊、话题群、云文档评论 | 仅私聊、单账号 |
-| 访问控制 | 用户 / 群 / 管理员 | `weixin.ownerId` + `weixin.allowedUsers` |
-| 后台服务 | `start/stop/restart/status/unregister`；支持 `--web-ui` 控制面 | 同样的命令，不支持 `--web-ui` |
+| 维度 | 飞书 / Lark | 微信 iLink | 微信客服（WeCom Kefu） |
+|---|---|---|---|
+| 绑定方式 | 扫码创建 PersonalAgent 应用，或已有 App ID + Secret | 终端扫码登录 ClawBot 账号 | 企业微信后台建客服账号 + 填回调 URL |
+| 传输 | WebSocket | HTTP 长轮询 | 企业微信事件回调（也可用轮询兜底） |
+| 消息形态 | 卡片、markdown、流式、撤回、reaction | 纯文本、append-only、typing | 纯文本、单条 ≤2048 字节、追加式 |
+| 聊天命令 | 完整命令集：`/new`、`/cd`、`/ws`、`/status`、`/config`、`/invite`、`/stop` 等 | `/help`、`/new`、`/reset`、`/stop`、`/status` | `/help`、`/new`、`/reset`、`/stop`、`/status` |
+| 群聊与文档 | 群聊、话题群、云文档评论 | 仅私聊、单账号 | 仅一对一客服会话 |
+| 访问控制 | 用户 / 群 / 管理员 | `weixin.ownerId` + `weixin.allowedUsers` | `wecomKf` 配置文件里的 owner / allow-list（默认首次消息绑定 owner） |
+| 后台服务 | `start/stop/restart/status/unregister`；支持 `--web-ui` 控制面 | 同样的命令，不支持 `--web-ui` | 同样的命令，不支持 `--web-ui`；回调需公网可达 |
 
-一个 profile 只属于一条通路、一种 agent。**两条通路的 session 不互通**：`/new`、`/stop` 只作用于各自
+一个 profile 只属于一条通路、一种 agent。**三条通路的 session 不互通**：`/new`、`/stop` 只作用于各自
 渠道。两个 profile 可以指向同一个 workspace（文件共享），但不建议这样做。
 
 ## 环境要求
@@ -41,6 +44,8 @@
 - 至少安装并登录一个 agent：`claude`、`codex` 或 `dsh`（DSH 需 `dsh --version` 能跑通）。
 - 飞书 / Lark：一个 PersonalAgent 应用（扫码向导可以创建并绑定）。
 - 微信：微信客户端 + ClawBot / iLink 能力；登录二维码需要 TTY。
+- 微信客服：企业微信管理后台的微信客服账号（corpid + 客服 Secret），以及一个**公网 HTTPS 回调地址**
+  （企业微信要能主动访问；本机可用 Caddy/nginx 反代到 bridge 的本地监听端口）。
 
 ## 安装
 
@@ -78,6 +83,26 @@ lark-channel-bridge run --profile wx                    # 前台运行，打印"
 lark-channel-bridge start --profile wx                  # 安装为后台服务
 ```
 
+### 微信客服（WeCom Kefu）
+
+```bash
+lark-channel-bridge profile create kf --channel wecom-kf --agent dsh
+# 创建后会生成模板：<profileDir>/wecom-kf/config.json（0600），手工填写 corpId / openKfId / secret
+lark-channel-bridge kf config --profile kf              # 查看还缺哪些字段，并打印回调后台要填的值
+lark-channel-bridge kf callback --profile kf            # 仅启动回调校验服务（首次在企微后台保存回调 URL 用）
+lark-channel-bridge kf check --profile kf               # 校验 API 凭证是否可用
+lark-channel-bridge run --profile kf                    # 前台运行完整收发
+lark-channel-bridge start --profile kf                  # 安装为后台服务
+```
+
+回调地址形如 `https://<你的域名>/wecom-kf/callback`，需要反代到 bridge 的 `127.0.0.1:8787`。当 Token /
+EncodingAESKey 为空时，`kf config` 会自动生成（纯字母数字，避开企微后台不接受的 `+` `/` `-` `_`）并打印
+出来给你复制；已有值不会被覆盖。两处必须完全一致。
+
+访问控制默认 fail-closed：请在渠道配置文件里填 `ownerId`（或 `allowedUsers` 白名单）。
+`bindFirstUserAsOwner` 是**显式可选项、默认关闭**——客服链接是公开的，不要让第一个进来的人继承一个能执行
+命令的 agent。想知道自己的 `external_userid`：先给客服发一条消息，再跑 `kf sync --profile kf`。
+
 ### 后台服务与多 profile
 
 ```bash
@@ -86,12 +111,12 @@ lark-channel-bridge profile list|use|remove|export <name>
 ```
 
 服务按 profile 隔离：macOS launchd、Linux systemd 用户单元、Windows 计划任务。可以同时跑多个 profile
-（例如一个飞书、一个微信），每个 profile 有独立的凭据、会话、工作目录和日志。`profile list` 会显示每个
+（例如一个飞书、一个微信 iLink、一个微信客服），每个 profile 有独立的凭据、会话、工作目录和日志。`profile list` 会显示每个
 profile 的通路、agent 和运行中的 pid。
 
 ## 文档
 
-- **[USAGE.zh.md](./USAGE.zh.md)** — 完整使用手册：架构与两条通路、绑定与初始化、日常命令表、默认
+- **[USAGE.zh.md](./USAGE.zh.md)** — 完整使用手册：架构与三条通路、绑定与初始化、日常命令表、默认
   workspace、权限与安全、媒体/引用/进度能力、排错、已知限制与数据目录。
 - [README.upstream.md](./README.upstream.md) / [README.upstream.zh.md](./README.upstream.zh.md) —
   上游原版文档，原样保留，用于查阅继承来的功能。

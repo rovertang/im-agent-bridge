@@ -1,6 +1,7 @@
 # im-agent-bridge
 
-Connect your IM chats to local coding agents. **Feishu / Lark** and **WeChat (iLink / ClawBot)** are
+Connect your IM chats to local coding agents. **Feishu / Lark**, **WeChat (iLink / ClawBot)** and
+**WeCom Kefu (微信客服)** are
 bridged to **Claude Code**, **Codex CLI**, or **DeepSeek Harness (DSH)** running on your own machine:
 a chat message becomes one local agent run, run events are rendered back into the chat, and sessions
 are persisted per chat scope.
@@ -20,24 +21,27 @@ Maintained by **Rover Tang (罗孚传说)** · <https://rovertang.com>
   DSH's own credential store — the bridge never copies it.
 - **WeChat iLink channel.** A second channel next to Feishu: text DMs, typing indicator, quoted-message
   context, progress messages, rate limiting and gentle turn-count reminders.
-- **Channel abstraction (`ChannelPort`).** Feishu and WeChat are two implementations of one port, so
-  adding another IM later is a small, contained change.
+- **WeCom Kefu channel (微信客服).** A third channel: a WeChat user opens a customer-service link,
+  WeCom pushes events to your bridge, the bridge drains messages into an agent run and replies with
+  `kf/send_msg`. Useful when you want a scan-or-click entry point for people outside your team.
+- **Channel abstraction (`ChannelPort`).** Feishu, WeChat and WeCom Kefu are three implementations of
+  one port, so adding another IM later is a small, contained change.
 
-## Two channels, independent by design
+## Three channels, independent by design
 
-| | Feishu / Lark | WeChat iLink |
-|---|---|---|
-| Binding | PersonalAgent app (QR wizard, or existing App ID + Secret) | ClawBot account (scan QR in terminal) |
-| Transport | WebSocket | HTTP long polling |
-| Messages | cards, markdown, streaming, recall, reactions | plain text only, append-only, typing |
-| Chat commands | full set: `/new`, `/cd`, `/ws`, `/status`, `/config`, `/invite`, `/stop`, … | `/help`, `/new`, `/reset`, `/stop`, `/status` |
-| Groups & docs | groups, topic groups, cloud-doc comments | DMs only, one account |
-| Access control | users / chats / admins | `weixin.ownerId` + `weixin.allowedUsers` |
-| Daemon | `start/stop/restart/status/unregister`; supports the `--web-ui` control plane | same commands, no `--web-ui` |
+| | Feishu / Lark | WeChat iLink | WeCom Kefu |
+|---|---|---|---|
+| Binding | PersonalAgent app (QR wizard, or existing App ID + Secret) | ClawBot account (scan QR in terminal) | Kefu account in the WeCom admin console + callback URL |
+| Transport | WebSocket | HTTP long polling | WeCom event callback (polling fallback available) |
+| Messages | cards, markdown, streaming, recall, reactions | plain text only, append-only, typing | plain text, ≤2048 bytes per message, append-only |
+| Chat commands | full set: `/new`, `/cd`, `/ws`, `/status`, `/config`, `/invite`, `/stop`, … | `/help`, `/new`, `/reset`, `/stop`, `/status` | `/help`, `/new`, `/reset`, `/stop`, `/status` |
+| Groups & docs | groups, topic groups, cloud-doc comments | DMs only, one account | one-to-one kefu sessions |
+| Access control | users / chats / admins | `weixin.ownerId` + `weixin.allowedUsers` | owner / allow-list in the channel config file (first sender becomes owner by default) |
+| Daemon | `start/stop/restart/status/unregister`; supports the `--web-ui` control plane | same commands, no `--web-ui` | same commands, no `--web-ui`; the callback must be publicly reachable |
 
-Each profile belongs to one channel and one agent. **Sessions are never shared between the two
-channels**: `/new` and `/stop` only affect their own channel. Two profiles may point at the same
-workspace directory (files are shared), but that is not recommended.
+Each profile belongs to one channel and one agent. **Sessions are never shared between channels**:
+`/new` and `/stop` only affect their own channel. Two profiles may point at the same workspace
+directory (files are shared), but that is not recommended.
 
 ## Requirements
 
@@ -46,6 +50,8 @@ workspace directory (files are shared), but that is not recommended.
   must work).
 - Feishu / Lark: a PersonalAgent app — the QR wizard can create and bind one.
 - WeChat: a WeChat client with ClawBot / iLink capability; the login QR code needs a TTY.
+- WeCom Kefu: a kefu account in the WeCom admin console (corpid + kefu Secret) and a **public HTTPS
+  callback URL** that WeCom can reach (reverse-proxy it to the bridge's local port with Caddy/nginx).
 
 ## Install
 
@@ -83,6 +89,28 @@ lark-channel-bridge run --profile wx                    # foreground, prints "�
 lark-channel-bridge start --profile wx                  # install as a background service
 ```
 
+### WeCom Kefu
+
+```bash
+lark-channel-bridge profile create kf --channel wecom-kf --agent dsh
+# A template is created at <profileDir>/wecom-kf/config.json (0600): fill in corpId / openKfId / secret
+lark-channel-bridge kf config --profile kf              # show what is missing + the values to paste in WeCom
+lark-channel-bridge kf callback --profile kf            # callback-only server (for the first save in WeCom)
+lark-channel-bridge kf check --profile kf               # verify the API credentials work
+lark-channel-bridge run --profile kf                    # foreground, full send/receive
+lark-channel-bridge start --profile kf                  # install as a background service
+```
+
+The callback URL looks like `https://<your-domain>/wecom-kf/callback` and must be reverse-proxied to
+the bridge's `127.0.0.1:8787`. `kf config` generates the Token and the 43-character EncodingAESKey when
+they are still empty (alphanumeric only, because the WeCom console rejects `+`/`/`/`-`/`_`) and prints
+them for you to paste; values you already have are kept.
+
+Access control is fail-closed: configure `ownerId` (or an `allowedUsers` allow-list) in the channel
+config file. `bindFirstUserAsOwner` is **opt-in and off by default** — a KF link is public, so never
+leave the first sender inheriting a code-executing agent. To learn your own `external_userid`, send one
+message to the kefu account and run `kf sync --profile kf`.
+
 ### Background service and profiles
 
 ```bash
@@ -91,13 +119,14 @@ lark-channel-bridge profile list|use|remove|export <name>
 ```
 
 Services are per profile: macOS launchd, Linux systemd user units, Windows Task Scheduler. Several
-profiles can run side by side (for example one for Feishu and one for WeChat), each with its own
+profiles can run side by side (for example one for Feishu, one for WeChat iLink, one for WeCom Kefu),
+each with its own
 credentials, sessions, working directories and logs. `profile list` shows each profile's channel,
 agent and running pid.
 
 ## Documentation
 
-- **[USAGE.zh.md](./USAGE.zh.md)** — the full manual (Chinese): architecture and both channels,
+- **[USAGE.zh.md](./USAGE.zh.md)** — the full manual (Chinese): architecture and all three channels,
   binding/initialization, daily command reference, default workspaces, permissions and security,
   media/quote/progress support, troubleshooting, known limitations and data directories.
 - [README.upstream.md](./README.upstream.md) / [README.upstream.zh.md](./README.upstream.zh.md) —

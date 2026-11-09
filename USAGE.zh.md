@@ -14,9 +14,14 @@ pnpm install && pnpm build && npm link        # 或始终用 node bin/lark-chann
 # 飞书：扫码建应用（或加 --app-id），然后前台跑起来
 lark-channel-bridge profile create feishu --agent dsh && lark-channel-bridge run --profile feishu
 
-# 微信：创建 profile → 扫码登录 → 前台跑起来
+# 微信 iLink：创建 profile → 扫码登录 → 前台跑起来
 lark-channel-bridge profile create wx --channel weixin --agent dsh
 lark-channel-bridge weixin login --profile wx && lark-channel-bridge run --profile wx
+
+# 微信客服：创建 profile → 填写 wecom-kf/config.json → 配好公网回调 → 前台跑起来
+lark-channel-bridge profile create kf --channel wecom-kf --agent dsh
+lark-channel-bridge kf config --profile kf            # 打印待填字段与回调后台要填的值
+lark-channel-bridge run --profile kf
 ```
 
 ## 1. 概览
@@ -27,22 +32,23 @@ lark-channel-bridge weixin login --profile wx && lark-channel-bridge run --profi
 聊天消息，会话按作用域持久化，从而支持多轮续接、`/new` 重置、工作目录切换。本 fork 在上游基础上：
 
 1. 增加 **DeepSeek Harness（`dsh`）** 作为第三种 agent，与 `claude`、`codex` 并列；
-2. 增加 **微信 iLink（ClawBot）** 作为第二条渠道，与飞书通路并列。
+2. 增加 **微信 iLink（ClawBot）** 作为第二条渠道，与飞书通路并列；
+3. 增加 **微信客服（WeCom Kefu）** 作为第三条渠道，用企业微信的事件回调把"客服会话"桥到本机 agent。
 
 一个 profile 只属于一条通路、一种 agent；同一个 `config.json` 可以管理多个 profile。
 
-### 1.2 两条通路
+### 1.2 三条通路
 
-| 维度 | 飞书 / Lark | 微信 iLink |
-|---|---|---|
-| 配置 | `channel.kind` 缺省（即 `lark`） | `channel.kind: "weixin"` |
-| 身份 | 飞书 PersonalAgent 应用（`accounts.app`） | 微信 ClawBot 账号（`ilink_bot_id`） |
-| 凭据 | `secrets.enc` / 加密 keystore / `${ENV}` | `<profileDir>/weixin/accounts/<safeId>.json`（0600） |
-| 传输 | WebSocket（`@larksuite/channel`） | HTTP 长轮询（`ilink/bot/getupdates`） |
-| 消息形态 | 卡片 / markdown / 文本、流式、撤回、reaction | 纯文本、append-only、typing |
-| 能力 | 附件、引用、话题、文档评论、会议、lark-cli、交互卡片 | 私聊文本、引用上下文、typing、进度提示 |
-| 启动 | `run/start --profile X`，支持 `--web-ui` 控制面 | `run/start --profile X`，**不支持** `--web-ui` |
-| 聊天命令 | 完整命令集（含卡片类） | `/help` `/new` `/reset` `/stop` `/status` |
+| 维度 | 飞书 / Lark | 微信 iLink | 微信客服（WeCom Kefu） |
+|---|---|---|---|
+| 配置 | `channel.kind` 缺省（即 `lark`） | `channel.kind: "weixin"` | `channel.kind: "wecom-kf"` |
+| 身份 | 飞书 PersonalAgent 应用（`accounts.app`） | 微信 ClawBot 账号（`ilink_bot_id`） | 企业微信 corpid + 客服账号 `open_kfid` |
+| 凭据 | `secrets.enc` / 加密 keystore / `${ENV}` | `<profileDir>/weixin/accounts/<safeId>.json`（0600） | `<profileDir>/wecom-kf/config.json`（0600，手工填写） |
+| 传输 | WebSocket（`@larksuite/channel`） | HTTP 长轮询（`ilink/bot/getupdates`） | 企微事件回调（`kf_msg_or_event`）+ `kf/sync_msg` 拉取 |
+| 消息形态 | 卡片 / markdown / 文本、流式、撤回、reaction | 纯文本、append-only、typing | 纯文本、单条 ≤2048 字节、追加式、可撤回 |
+| 能力 | 附件、引用、话题、文档评论、会议、lark-cli、交互卡片 | 私聊文本、引用上下文、typing、进度提示 | 一对一客服文本、客服欢迎语、撤回 |
+| 启动 | `run/start --profile X`，支持 `--web-ui` 控制面 | `run/start --profile X`，**不支持** `--web-ui` | `run/start --profile X`，**不支持** `--web-ui`；需公网回调 |
+| 聊天命令 | 完整命令集（含卡片类） | `/help` `/new` `/reset` `/stop` `/status` | `/help` `/new` `/reset` `/stop` `/status` |
 
 ### 1.3 共同点与差异
 
@@ -50,9 +56,13 @@ lark-channel-bridge weixin login --profile wx && lark-channel-bridge run --profi
 `startRunFlow → RunExecutor → AgentAdapter.run` 与 session / workspace / 访问控制 / 权限策略；都能用 `run`
 （前台）或 `start`（launchd / systemd / schtasks）运行；默认工作目录、权限模式、DSH provider 写法一致。
 
-差异：飞书有交互卡片、流式输出和停止按钮；微信只能发不可编辑的文本，**没有**卡片、按钮、`/config` 表单、
-流式草稿，也没有 `/cd`、`/ws`，工作目录固定为 `workspaces.default`；微信的访问控制是 profile 内的
-`weixin.ownerId` + `weixin.allowedUsers`（fail-closed），没有 `/invite`；微信不走 supervisor/控制面。
+差异：飞书有交互卡片、流式输出和停止按钮；微信 iLink 与微信客服都只能发不可编辑的文本，**没有**卡片、
+按钮、`/config` 表单、流式草稿，也没有 `/cd`、`/ws`，工作目录固定为 `workspaces.default`；两者的访问控制
+都在各自渠道配置里（fail-closed），没有 `/invite`；两者都不走 supervisor/控制面。
+
+微信 iLink 与微信客服的区别：iLink 是**你主动扫码登录一个 bot 账号**、靠长轮询收消息，只有登录者本人能对话；
+微信客服是**对外暴露一个客服入口**，任何人从客服链接进来都能发起会话，因此依赖企业微信的"接收消息服务器"
+回调（需要公网 HTTPS 地址），消息单条上限也从 4000 字符降到 **2048 字节**。
 
 ## 2. 架构与实现
 
@@ -168,19 +178,60 @@ dsh --profile headless \
 - **`/stop`**：其他平台发 `SIGTERM`；Windows 上 `dsh` 通常是 `.cmd` 包装脚本，bridge 用
   `taskkill /PID <pid> /T /F` 终止整棵进程树，宽限期后仍存活则回退 `SIGKILL`。
 
-### 2.5 两条通路互相独立（重要）
+### 2.5 微信客服通路（WeCom Kefu）
+
+与企业微信"微信客服"（应用管理 → 微信客服）对接，链路分两段：
+
+```
+微信用户 → 客服链接/二维码 → 企业微信
+   ↓ 事件推送（kf_msg_or_event，AES 加密，回调 URL）
+本机 Caddy/nginx（公网 HTTPS）→ 127.0.0.1:8787 /wecom-kf/callback
+   ↓ 回调只带 token，不带消息体
+bridge 用 kf/sync_msg 拉取消息（游标 + msgid 去重，持久化到 <profileDir>/wecom-kf/sync-<open_kfid>.json）
+   ↓ 归一化成 WecomKfInboundMessage
+WecomKfRunner → startRunFlow → RunExecutor → AgentAdapter
+   ↓ 回复
+kf/send_msg（touser=external_userid，open_kfid=客服账号，文本 ≤2048 字节，自动分片）
+```
+
+关键实现点：
+
+- **回调服务器**（`src/channel/wecom-kf/callback.ts`）：`GET` 处理企微的 URL 校验（校验 `msg_signature`、
+  AES 解密 `echostr` 后原样返回）；`POST` 校验签名并解密，拿到 `kf_msg_or_event` 后立即回 `success`
+  （企微要求 5s 内响应），再异步拉取消息。签名/解密失败返回 403。
+- **同步与去重**（`src/channel/wecom-kf/transport.ts` + `sync-store.ts`）：每次事件触发一轮 `sync_msg`，
+  按 `has_more` 循环拉完；`msgid` 环形去重（500 条）防止重复投喂给 agent；游标在每轮结束后落盘，重启不丢。
+- **回调加解密**（`protocol/crypto.ts`）：AES-256-CBC + PKCS#7（块大小 32），`receiveid` 必须等于 corpid。
+- **发送**（`port.ts`）：按**字节**（不是字符）切分到 2048 字节以内，优先按行切；发送串行化并有最小间隔；
+  首次发送若撞上"会话状态"类错误，会先尝试把会话切到"智能助手接待"再重试一次。
+- **欢迎语**：`enter_session` 事件带一次性 `welcome_code`，bridge 用它下发 `kf/send_msg_on_event` 欢迎语
+  （`welcomeText` 可配置）。
+- **来源过滤**：只把客户本人发送的消息（`origin=3`，或老服务端不带该字段）交给 agent；人工客服在企微侧
+  的回复（`origin=5`）不会触发 agent，避免"自问自答"和刷屏。
+- **配额**：微信客服限制"一次用户咨询最多下发 5 条消息"，因此**进度消息默认关闭**
+  （`showProgress: false`），单次运行最多下发 4 条**线上消息**（按 2048 字节分片后的条数计，不是"逻辑
+  回复次数"）；超出部分会截断并附一句提示。这个上限只覆盖"一次 agent 运行"，欢迎语与命令回复不计入。
+  回答应力求一条说清。
+- **访问控制**（`src/runtime/wecom-kf-access.ts`）：默认 fail-closed。配置里写了 `ownerId` 或
+  `allowedUsers` 就按名单放行；两者都没有时**一律拒绝**，除非显式打开 `bindFirstUserAsOwner`——此时
+  **第一条消息的发送者**会被绑定为 owner（记录在 `<profileDir>/wecom-kf/owner.json`）。默认关闭是因为客服
+  链接公开、而 agent 能在本机执行命令；首次联调可用 `--bind-first-user` 临时开启。
+- **不支持**：`--web-ui` 控制面、卡片、流式编辑、`/cd`、`/ws`、群聊、图片/文件/语音（收到非文本会回一句提示）。
+
+### 2.6 三条通路互相独立（重要）
 
 1. **session 不互通。** 会话状态按 profile 存放，scope 也做了命名空间隔离（飞书 `chat_id` /
-   `chat_id:thread_id` / `doc:`，微信 `wx:dm:<peer>`）。即使两个 profile 指向同一目录，也不会共享会话，
-   更不会"接着聊"。
+   `chat_id:thread_id` / `doc:`，微信 `wx:dm:<peer>`，微信客服 `kf:dm:<open_kfid>:<external_userid>`）。
+   即使两个 profile 指向同一目录，也不会共享会话，更不会"接着聊"。
 2. **`/new`、`/stop` 只作用于各自渠道。** 微信发 `/new` 只清微信那个私聊的会话；飞书会话与正在跑的任务
    不受影响。`/stop` 同理，只停本渠道当前那次运行。
 3. **workspace 可以指向同一目录（文件共享），但不建议。** 两个 agent 会看到同一批文件，也可能同时写同一
    文件；DSH 的会话/沙箱根按 cwd 推导，cwd 一变会话即失效。共享只适合只读资料或人工协调的场景。
-4. **两个 profile 可以同时运行。** 典型组合：`feishu` + `wx`，或两个不同 PersonalAgent 应用。限制：同一
-   profile 不能起两份、同一微信账号不能被两个 profile 同时使用、同一飞书应用不能同时被两个 profile 连接。
+4. **多个 profile 可以同时运行。** 典型组合：`feishu` + `wx` + `kf`，或两个不同 PersonalAgent 应用。限制：同一
+   profile 不能起两份、同一微信账号不能被两个 profile 同时使用、同一飞书应用不能同时被两个 profile 连接、
+   同一 `open_kfid` 不能被两个 profile 同时连接（渠道锁按 `wecom-kf:<open_kfid>` 隔离）。
 5. **`profile use` 只是 CLI 默认值。** 它影响不带 `--profile` 的命令（`run`、`start`、`weixin login`、
-   `profile list` 的高亮），不影响已在运行的守护进程。
+   `kf config`、`profile list` 的高亮），不影响已在运行的守护进程。
 
 ## 3. 环境要求与安装
 
@@ -190,7 +241,8 @@ dsh --profile headless \
 | 包管理器 | pnpm 10（`packageManager: pnpm@10.33.0`） |
 | DSH | 可执行的 `dsh`，已登录要用的 provider；`dsh --version` 能跑通 |
 | 飞书 | PersonalAgent 应用（可扫码创建），或已有 `App ID` + `App Secret` |
-| 微信 | 微信客户端 + 可扫码登录的 ClawBot / iLink 能力；二维码需要 TTY |
+| 微信 iLink | 微信客户端 + 可扫码登录的 ClawBot / iLink 能力；二维码需要 TTY |
+| 微信客服 | 企业微信管理后台的微信客服账号（corpid + 客服 Secret）+ **公网 HTTPS 回调地址**（可反代到本机 `127.0.0.1:8787`） |
 | 服务托管 | macOS launchd、Linux systemd 用户单元、Windows 计划任务 |
 
 ```bash
@@ -289,7 +341,164 @@ profile「wx」还没有登录微信账号：请先运行 `lark-channel-bridge w
 lark-channel-bridge weixin send --profile wx --to <ilink_user_id> --text "hello"
 ```
 
-### 4.3 profile 切换与管理
+### 4.3 微信客服通路
+
+微信客服的定位与微信 iLink 不同：它是一个**对外的客服入口**，配置项也比另外两条通路多（企业微信后台 +
+本机配置文件 + 公网回调）。整体分 5 步。
+
+**第 1 步：在企业微信后台拿到三个值**
+
+1. **企业ID（corpid）**：我的企业 → 企业信息 → 企业ID，形如 `ww0123456789abcdef`。
+2. **微信客服 Secret**：应用管理 → 微信客服 → 「API」/「接收消息」页面里的 Secret。
+   **注意**：这个 Secret 与"自建应用"的 Secret 不是同一个，别拿错。
+3. **客服账号ID（open_kfid）**：管理后台 → 微信客服 → 账号管理里能看到；也可用 API 列出：
+
+```bash
+# 用 corpid + 客服 Secret 换 token，再列出该企业下的客服账号
+curl -s "https://qyapi.weixin.qq.com/cgi-bin/gettoken?corpid=<corpid>&corpsecret=<secret>"
+curl -s -X POST "https://qyapi.weixin.qq.com/cgi-bin/kf/account/list?access_token=<token>" \
+  -H 'content-type: application/json' -d '{"offset":0,"limit":100}'
+```
+
+**重要坑**：客服链接 `https://work.weixin.qq.com/kfid/kfcxxxxxxxx` 里那串 `kfc…` 是**链接 ID，不是
+open_kfid**。直接拿它调 `sync_msg` 会报 `errcode=95000 invalid open_kfid`。必须用 `kf/account/list`
+返回的 `open_kfid`（形如 `wk0123456789abcdefghijklmnopqrst`）。
+
+**第 2 步：创建 profile 并填写配置文件**
+
+```bash
+lark-channel-bridge profile create kf --channel wecom-kf --agent dsh
+# 生成 <profileDir>/wecom-kf/config.json（0600），手工编辑它
+lark-channel-bridge kf config --profile kf      # 打印"还缺什么"+ 回调后台要填的三个值
+```
+
+`config.json` 的字段与含义（本文件同时是三条通路里唯一"手工填写"的配置，因为值都很渠道本地）：
+
+```json
+{
+  "corpId": "ww0123456789abcdef",          // 企业ID（示例）
+  "openKfId": "wk0123456789abcdefghijklmnopqrst",  // 客服账号ID（示例；不是链接里的 kfc…）
+  "secret": "<微信客服 Secret>",
+  "baseUrl": "https://qyapi.weixin.qq.com",   // 可选，默认即此
+  "receive": {
+    "mode": "callback",                   // callback（推荐）/ poll / both
+    "callback": {
+      "host": "127.0.0.1",                // bridge 本地监听
+      "port": 8787,
+      "path": "/wecom-kf/callback",
+      "publicUrl": "https://<你的域名>/wecom-kf/callback",  // 仅供排错/提示
+      "token": "<回调 Token>",             // 必须与企微后台完全一致
+      "encodingAesKey": "<43 位 EncodingAESKey>"
+    },
+    "pollIntervalMs": 3000                // poll/both 模式的轮询间隔（≥1000）
+  },
+  "ownerId": "",                          // 推荐：绑定 owner 的 external_userid
+  "allowedUsers": [],                     // 可选：允许对话的 external_userid 名单
+  "bindFirstUserAsOwner": false,          // 默认关闭；仅"有人看着的首次联调"可临时设为 true
+  "welcomeText": "你好，我是 AI 助手…",    // enter_session 事件的欢迎语
+  "showProgress": false                   // 进度消息（会占用 5 条配额）
+}
+```
+
+也可以用 `kf config` 的旗标改写，不必手改 JSON：
+
+```bash
+lark-channel-bridge kf config --profile kf \
+  --corp-id ww0123456789abcdef \
+  --open-kf-id wk0123456789abcdefghijklmnopqrst --secret '<secret>' \
+  --mode callback --callback-port 8787 \
+  --callback-public-url https://<你的域名>/wecom-kf/callback \
+  --callback-token '<token>' --encoding-aes-key '<43位key>'
+lark-channel-bridge kf config --profile kf --owner-id <external_userid>          # 推荐
+lark-channel-bridge kf config --profile kf --allow-user <external_userid>         # 或白名单
+lark-channel-bridge kf config --profile kf --bind-first-user                     # 仅首次联调时临时开启
+```
+
+`kf config` 会在 Token / EncodingAESKey 为空时**自动生成并打印**（纯字母数字，避开企微后台不接受的
+`+` `/` `-` `_`），直接复制到后台即可；已有值不会被覆盖。需要自己生成时注意：**EncodingAESKey 必须是
+43 位英文字母或数字**，用 base64 随机生成有时会包含 `+` 或 `/`，建议生成后确认 `^[A-Za-z0-9]{43}$`：
+
+```bash
+node -e "const c=require('crypto');let k;do{k=c.randomBytes(32).toString('base64').replace(/=+$/,'')}while(!/^[A-Za-z0-9]{43}$/.test(k));console.log(k)"
+```
+
+**第 3 步：把回调地址暴露到公网**
+
+企业微信要能主动访问回调 URL。本机 bridge 只监听 `127.0.0.1:8787`，所以要用反向代理（Caddy/nginx/
+frp 均可）。Caddy 示例（**注意放在 `basic_auth` 之外**，否则企微的校验请求会被 401 挡掉）：
+
+```caddyfile
+:443 {
+    @wecomkf path /wecom-kf/callback
+    handle @wecomkf {
+        reverse_proxy 127.0.0.1:8787
+    }
+    # 其他站点的规则照旧…
+}
+```
+
+改完 `caddy reload`（或向 `caddy run` 进程发 `USR1`）。先用探针确认链路通：
+
+```bash
+# 本机起一个临时探针，确认"公网 → 本机 8787"这一段是通的
+node -e "require('http').createServer((q,r)=>r.end('probe-ok')).listen(8787,'127.0.0.1')" &
+curl -s https://<你的域名>/wecom-kf/callback     # 应输出 probe-ok
+```
+
+**第 4 步：先在企微后台保存回调配置（关键顺序）**
+
+企微后台点「保存」时会**立即**请求该 URL 做校验（GET + `echostr`）。如果那一刻本机没有进程监听
+8787，就会报：
+
+```text
+The request for openapi callback address failed.
+```
+
+所以先用只跑回调校验服务的命令把监听起起来，**再**回后台点保存：
+
+```bash
+lark-channel-bridge kf callback --profile kf
+# ✓ 回调校验服务已启动：http://127.0.0.1:8787/wecom-kf/callback
+#   公网地址（填入企微后台）：https://<你的域名>/wecom-kf/callback
+```
+
+后台要填的三项：
+
+| 后台字段 | 填什么 |
+|---|---|
+| 回调URL | `https://<你的域名>/wecom-kf/callback`（必须与 `publicUrl`/`path` 一致） |
+| Token | `config.json` 的 `receive.callback.token` |
+| EncodingAESKey | `config.json` 的 `receive.callback.encodingAesKey`（43 位） |
+
+保存成功后 `Ctrl-C` 结束校验服务。**之后每次重启 bridge 都要保证 8787 已被占用**，否则企微后台无法重新
+校验（不影响已生效的回调推送，但改配置时会失败）。
+
+**第 5 步：验证并启动完整 bridge**
+
+```bash
+lark-channel-bridge kf check --profile kf     # 校验 corpid/secret 能换到 access_token
+lark-channel-bridge kf sync --profile kf      # 拉一次消息，能看到 external_userid 与事件
+lark-channel-bridge run --profile kf          # 前台运行完整收发
+lark-channel-bridge start --profile kf        # 确认无误后装成后台服务
+```
+
+**先解决"我是谁"**：访问控制默认 fail-closed，没有 `ownerId`/白名单时机器人不会回任何人。推荐流程：
+
+1. 微信打开客服链接发一条消息（此时会不会被回复取决于配置）；
+2. 查自己的 `external_userid`：`lark-channel-bridge kf sync --profile kf`；
+3. 写进配置并重启：`lark-channel-bridge kf config --profile kf --owner-id <external_userid>`。
+
+首次联调若想省一步，可临时 `--bind-first-user`：此时第一条消息的发送者会被绑定为 owner，日志出现
+`owner-bound source=first-inbound-message`。**公开的客服链接请勿长期保留这个设置**（它意味着任何第一个
+进来的人都能驱动一个能在你机器上执行命令的 agent），联调完请写入显式 `ownerId` 并关掉它。
+
+之后每次对话：`enter_session` 事件在有 `welcomeText` 时先发欢迎语；客户消息交给 agent；回复通过
+`kf/send_msg` 发回。
+
+连接成功的判断：`lark-channel-bridge ps` 里出现 `tenant/channel=wecom-kf` 的条目，
+日志（`<profileDir>/logs/bridge-<date>.jsonl`）出现 `transport-online mode=callback`。
+
+### 4.4 profile 切换与管理
 
 ```bash
 lark-channel-bridge profile list                       # ACTIVE / PROFILE / CHANNEL / AGENT / STATUS
@@ -299,12 +508,13 @@ lark-channel-bridge profile export wx --output ./wx-profile.json
 lark-channel-bridge profile export wx --include-secrets --yes   # 连同敏感配置一起导出
 ```
 
-- `profile list` 的 `CHANNEL` 列显示 `lark` 或 `weixin`，`STATUS` 显示运行中的 pid/agent。
+- `profile list` 的 `CHANNEL` 列显示 `lark`、`weixin` 或 `wecom-kf`，`STATUS` 显示运行中的 pid/agent。
 - `profile remove` 会先检查运行锁：先 `stop`/`unregister` 再删。
-- **备份提醒**：`profile export` 只导出 profile 配置，**不含**微信 bot token（在 `<profileDir>/weixin/`）。
-  迁移整机时要一起复制该目录并保持 0600。
-- 推荐用不同 profile 名（如 `feishu` 与 `wx`）分别承载两条通路；不要试图在一个 profile 里同时接飞书和微信
-  ——`channel.kind` 只能取一个值。
+- **备份提醒**：`profile export` 只导出 profile 配置，**不含**渠道敏感值：微信 bot token 在
+  `<profileDir>/weixin/`，微信客服的 Secret / 回调 Token / EncodingAESKey 在
+  `<profileDir>/wecom-kf/config.json`。迁移整机时要一起复制并保持 0600。
+- 推荐用不同 profile 名（如 `feishu`、`wx`、`kf`）分别承载三条通路；不要试图在一个 profile 里同时接飞书和
+  微信——`channel.kind` 只能取一个值。
 
 ## 5. 日常使用
 
@@ -364,7 +574,40 @@ lark-channel-bridge profile export wx --include-secrets --yes   # 连同敏感�
   `run-outbound-budget-exhausted`；超长回复按 4000 字符分片（分片不计入该预算）。
 - **轮次软提示**：见 §2.3（25 轮提示一次、50 轮起每条提示），不阻断。
 
-### 5.3 默认 workspace 规则
+### 5.3 微信客服命令表与 CLI
+
+客服会话里的聊天命令与微信 iLink 完全一致（只支持文本，整条消息以 `/` 开头，大小写不敏感）：
+
+| 命令 | 作用 |
+|---|---|
+| `/help` | 回复纯文本命令列表 |
+| `/new`、`/reset` | 清空当前会话；下一条消息新建 agent session |
+| `/stop` | 中断当前正在执行的那次运行 |
+| `/status` | agent / 模型 / cwd / 会话有无 / 是否运行中 / 轮次 / 运行时长 |
+
+不在表内的命令回复"未知命令…"，非文本消息（图片/文件/语音等）回复"目前只支持文本消息…"。
+
+其他行为：
+
+- **进度提示默认关闭**（微信客服限制单次咨询最多 5 条出站消息）。需要时把 `showProgress` 设为 `true`，
+  此时第 8 秒 / 第 20 秒各发一条，单次运行总出站上限 4 条。
+- **结尾页脚**：`— 耗时 Xs · 工具 N 次`。
+- **分片**：单条文本按 **2048 字节**（UTF-8，不是字符）切分，优先在换行处断开；中文约 680 字/条。
+- **没有 typing 指示**（微信客服接口没有这个能力），也没有引用上下文。
+- **欢迎语**：用户进入会话（`enter_session`）时，若配置了 `welcomeText` 会用一次性 `welcome_code` 下发一条。
+- **排队**：同一会话内串行执行，运行中收到的消息排队。
+
+CLI 子命令（`kf`）：
+
+| 命令 | 作用 |
+|---|---|
+| `kf config --profile X [旗标…]` | 创建/修改 `wecom-kf/config.json`，打印缺失项与后台要填的值 |
+| `kf callback --profile X` | **只**启动回调校验服务（首次在企微后台保存回调 URL 时用） |
+| `kf check --profile X` | 校验 corpid/secret 能否换到 access_token，打印接收模式 |
+| `kf sync --profile X [--limit N]` | 拉一批消息并打印（排查用，能看到 `external_userid`） |
+| `kf send --profile X --to <external_userid> --text "…"` | 一次性发文本（排查凭证/收件人用） |
+
+### 5.4 默认 workspace 规则
 
 1. profile 的 `workspaces.default` 是唯一权威：创建时传 `--workspace <path>` 则记录该目录 realpath（必须已
    存在）；不传则自动创建 `~/.lark-channel-workspaces/<profile>/default`（0700）。
@@ -377,7 +620,7 @@ lark-channel-bridge profile export wx --include-secrets --yes   # 连同敏感�
 5. 工作目录只是 agent 运行时的当前目录，**不是文件系统沙箱**；实际能写哪里由权限模式决定。
 6. 两个 profile 共享同一 workspace 时：文件共享、会话不共享；并发运行可能互相覆盖文件，不建议。
 
-### 5.4 权限模式与安全建议
+### 5.5 权限模式与安全建议
 
 | bridge 访问级别 | DSH `DSH_PERMISSION_MODE` | Claude | Codex |
 |---|---|---|---|
@@ -423,18 +666,20 @@ lark-channel-bridge profile export wx --include-secrets --yes   # 连同敏感�
 - 没有 `/invite`，只能手工编辑 `config.json` 后重启 bridge。
 - 访问控制只管"谁能触发"，不管"能改什么"；owner 同样受权限模式约束。
 
-### 5.5 媒体、引用与进度能力现状
+### 5.6 媒体、引用与进度能力现状
 
-| 能力 | 飞书 | 微信 |
-|---|---|---|
-| 入站图片 / 文件 | 支持（下载到 `media/`，路径写入 prompt） | **未实现**：只提取文本 item；纯媒体消息回复"目前只支持文本消息" |
-| 出站图片 / 文件 | 支持 | **未实现**：`image`/`file` payload 抛 `ChannelUnsupportedError` |
-| 引用上下文 | 支持（拉原始消息 + 话题上下文） | 支持（本地引用缓存 + 内联兜底） |
-| 流式输出 | 卡片流式 / markdown 流式 | 不支持（append-only） |
-| typing | reaction `Typing` | `sendtyping`，4s 心跳 |
-| 撤回 / 编辑 / 卡片 | 支持 | 不支持 |
-| 群聊 / @ | 支持 | **不支持**（仅私聊） |
-| Markdown | 卡片渲染 | 降级为纯文本（去围栏、链接、标题等标记） |
+| 能力 | 飞书 | 微信 iLink | 微信客服 |
+|---|---|---|---|
+| 入站图片 / 文件 | 支持（下载到 `media/`，路径写入 prompt） | **未实现**：只提取文本 item；纯媒体消息回复"目前只支持文本消息" | **未实现**：只提取文本；非文本回复提示 |
+| 出站图片 / 文件 | 支持 | **未实现**：`image`/`file` payload 抛 `ChannelUnsupportedError` | **未实现**：同样抛 `ChannelUnsupportedError` |
+| 引用上下文 | 支持（拉原始消息 + 话题上下文） | 支持（本地引用缓存 + 内联兜底） | **不支持** |
+| 流式输出 | 卡片流式 / markdown 流式 | 不支持（append-only） | 不支持（append-only） |
+| typing | reaction `Typing` | `sendtyping`，4s 心跳 | **无此能力** |
+| 撤回 / 编辑 / 卡片 | 支持 | 不支持 | 仅撤回（`recall`），不能编辑/卡片 |
+| 群聊 / @ | 支持 | **不支持**（仅私聊） | **不支持**（仅一对一客服会话） |
+| 单条文本上限 | 卡片长文 | 约 4000 字符 | **2048 字节**（约 680 汉字） |
+| 主动欢迎语 | 否 | 否 | 支持（`enter_session` + `welcomeText`） |
+| Markdown | 卡片渲染 | 降级为纯文本（去围栏、链接、标题等标记） | 降级为纯文本（同上） |
 
 DSH 特有：`dsh --profile headless` 没有附件参数，飞书下载的附件只能以**本地路径**写进 prompt，由 agent
 自己用工具读取；不存在原生图片通道。
@@ -467,11 +712,37 @@ bot 已绑定到扫码的微信账号，服务端不再下发新凭证。这不�
 `weixin:<ilink_bot_id>`）、同一飞书应用不能被两个 profile 同时连接、同一 profile 不能起两份（profile 锁）。
 前台 `run` 遇到锁冲突会询问是否停掉占用者，非交互环境直接失败。
 
-**6.6 怎么避免"会话混用"的误解**
+**6.6 微信客服后台报 `The request for openapi callback address failed`**
+企微点「保存」会**立即**回调你的 URL 做校验；这一刻 `127.0.0.1:8787` 必须有进程在监听，否则 Caddy/nginx
+返回 502，后台就报这个错。处理顺序：
+1. `lark-channel-bridge kf callback --profile kf`（只起校验服务）；
+2. 回后台点保存；
+3. 成功后 `Ctrl-C`，再 `run`/`start` 完整 bridge。
+
+若仍有问题，按段排查：`curl -s https://<域名>/wecom-kf/callback` 是否 502（反代没通到 8787）、
+是否 401（反代里套了 `basic_auth`——企微请求不带认证，必须把该 path 放在认证之外）、Token/EncodingAESKey
+是否与后台完全一致（不一致时服务端日志会记 `callback-signature-invalid`）。
+
+**6.7 微信客服报 `errcode=95000 invalid open_kfid`**
+多半是把客服**链接**里的 `kfc…` 当成了 `open_kfid`。链接 ID 和 API 的 `open_kfid` 是两个值，用
+`kf/account/list` 拿真正的 `open_kfid`（形如 `wk…`）填进 `config.json`，再 `kf check`。
+
+**6.8 微信客服提示"请输入 43 位的英文或数字"**
+企微后台的 EncodingAESKey 只接受 43 位字母/数字，不接受 `-`、`_`。重新生成并确认匹配
+`^[A-Za-z0-9]{43}$`（见 §4.3 第 2 步的 node 一行命令），把同一串同时写进 `config.json` 和后台。
+
+**6.9 微信客服消息进来了但没回复 / 回复没到**
+依次看：日志有没有 `owner-bound` 或 `inbound-denied`（后者说明被访问控制挡了——配置 `ownerId`/
+`allowedUsers`，或临时保留 `bindFirstUserAsOwner: true`）；`kf sync --profile kf` 能否拉到消息；
+消息是否 `origin=3`（客户发送；`origin=5` 是人工客服发的，不会触发 agent）；以及是否撞上"48 小时内最多
+5 条"的配额（超限的发送会失败并在日志里出现 send 错误）。排查"桥"本身是否有问题，可用
+`kf send --profile kf --to <external_userid> --text hi` 单独验证出站。
+
+**6.10 怎么避免"会话混用"的误解**
 记住**一个 profile 一条通路**：飞书聊的内容不会出现在微信，反之亦然；即使两个 profile 用同一 workspace，
 也只是"同一批文件"，不是"同一个会话"。确认状态看各自 `/status`；切换上下文飞书用 `/new` / `/cd`，微信用 `/new`。
 
-**6.7 DSH 相关错误**
+**6.11 DSH 相关错误**
 
 - `MISSING_CREDENTIAL`：运行落到了 DSH 内置路由。确认 `<profileDir>/dsh/` 下两份覆盖文件都在，且
   `provider.apiKeyEnv` 指向的凭据存在。
@@ -479,7 +750,7 @@ bot 已绑定到扫码的微信账号，服务端不再下发新凭证。这不�
 - `/stop` 后残留 `dsh` 进程：查日志 `stop-taskkill-failed`（`taskkill` 被权限拦截或 pid 被重新挂载）。
 - 用了意料之外的模型：选中的 id 不在 `provider.models` 里，回退到了 `provider.defaultModel`。
 
-**6.8 其他**
+**6.12 其他**
 
 - `--web-ui` 报"微信渠道 profile 暂不支持控制面"：微信 profile 只能用 `run --profile` / `start --profile`。
 - `run` 打印"已上线"后立刻退出：旧版本已知问题（Node 信号监听不保持事件循环），当前代码已修复；仍复现请
@@ -503,19 +774,41 @@ bot 已绑定到扫码的微信账号，服务端不再下发新凭证。这不�
   风控/封号的不确定性，且**没有 token 刷新**，失效只能重新扫码。
 - 代码注释里仍有 `P1.3` / `P1.4` 阶段标记，部分提示文案保留"后续版本支持"的措辞。
 
-### 7.2 飞书通路（继承自上游 + 本 fork）
+### 7.2 微信客服通路
+
+- **仅文本**：入站图片/文件/语音/位置/小程序等都不解析，非文本消息回复"目前只支持文本消息…"；出站图片/
+  文件未实现。需要交付产物时让 agent 把文件写到工作目录并给出路径。
+- **仅一对一**：没有群聊、@、话题；一条客服会话一个 scope。
+- **需要公网回调**：本机必须有一个企业微信能访问到的 HTTPS 地址；换域名/端口要同步改企微后台，且改配置时
+  后台会重新校验 URL（那一刻 8787 必须在监听）。
+- **没有 typing、没有引用上下文、不能编辑消息**（只能撤回自己发出的消息）。
+- **配额严格**：单条文本 2048 字节；一次用户咨询最多 5 条出站消息，且仅在用户主动发消息后 48 小时内可发。
+  因此进度消息默认关闭、单次运行出站上限 4 条；长篇回答会分多条并被截断在配额上。
+- **访问控制靠渠道配置**：没有 `/invite`；`ownerId`/`allowedUsers`/`bindFirstUserAsOwner` 都在
+  `wecom-kf/config.json` 里，改完要重启生效（owner 绑定结果另存于 `wecom-kf/owner.json`）。
+  `bindFirstUserAsOwner` 默认 `false`，属于"有人看着的首次联调"开关，不要留在公开链接上。
+- **无控制面**：`--web-ui` supervisor 与 Web 控制台不支持微信客服 profile。
+- **命令子集**：没有 `/cd`、`/ws`、`/config`、`/resume`、`/invite`；模型与权限只能改配置文件。
+- **会话状态可被人工接管影响**：若在企业微信侧把会话转给人工客服（`service_state=3`），bridge 仍会尝试
+  回复；发送失败时它会先尝试把会话切回"智能助手接待"再重试一次，失败则记日志。
+- **回调只做通知不做投递**：消息体一律通过 `kf/sync_msg` 拉取，回调丢失/重复都不会丢消息（游标 + msgid
+  去重兜底），但极端情况下（游标落盘失败且进程崩溃）可能重复投喂同一条消息。
+
+### 7.3 飞书通路（继承自上游 + 本 fork）
 
 - DSH 没有原生图片输入通道；附件只以路径形式进入 prompt。
 - `/resume` 无法枚举/重放 DSH 原生历史。
 - DSH 冷缓存下 `dsh --version` 较慢，预检超时放宽到 20s。
 
-### 7.3 后续计划（按代码中的 TODO 归纳）
+### 7.4 后续计划（按代码中的 TODO 归纳）
 
-1. 微信媒体：入站下载解密（`full_url` + `aeskey`）、出站上传与文件回传（P1.4）。
+1. 微信 iLink 媒体：入站下载解密（`full_url` + `aeskey`）、出站上传与文件回传（P1.4）。
 2. 微信群聊与多账号支持。
-3. supervisor / Web 控制面接纳微信 profile。
+3. supervisor / Web 控制面接纳微信（iLink / 客服）profile。
 4. 把轮次软提示阈值与进度节流参数暴露为 `weixin.*` 配置项。
 5. 更完整的微信命令集（在文本能力下做降级菜单）。
+6. 微信客服：图片/文件收发（`media_id` 上传下载）、菜单消息、欢迎语之外的事件响应语、多客服账号。
+7. 微信客服回复内容的边界策略（单次咨询 5 条消息的分配、长回答摘要、超限降级）。
 
 ## 附录 A：数据目录
 
@@ -535,6 +828,9 @@ bot 已绑定到扫码的微信账号，服务端不再下发新凭证。这不�
 | `~/.lark-channel/profiles/<profile>/weixin/<safeId>.sync.json` | 长轮询游标 + 去重 message_id |
 | `~/.lark-channel/profiles/<profile>/weixin/quotes.json` | 引用缓存（0600） |
 | `~/.lark-channel/profiles/<profile>/weixin/turns.json` | 轮次计数（0600） |
+| `~/.lark-channel/profiles/<profile>/wecom-kf/config.json` | **微信客服渠道配置**（0600，含 Secret / 回调 Token / EncodingAESKey，手工填写） |
+| `~/.lark-channel/profiles/<profile>/wecom-kf/sync-<open_kfid>.json` | 客服消息游标 + msgid 去重环（0600） |
+| `~/.lark-channel/profiles/<profile>/wecom-kf/owner.json` | 首条消息自动绑定的 owner（0600） |
 | `~/.lark-channel/profiles/<profile>/lark-cli/` | 该 profile 的 lark-cli 配置目录（飞书） |
 | `~/.lark-channel-workspaces/<profile>/default` | 自动创建的默认工作目录（0700） |
 | `~/.lark-channel/registry/processes.json` | 本机进程注册表 |
@@ -547,7 +843,7 @@ bot 已绑定到扫码的微信账号，服务端不再下发新凭证。这不�
 | `LARK_CHANNEL_HOME` | 整体迁移本地状态根目录（默认 `~/.lark-channel`）；默认工作目录随之变为 `<root>-workspaces/` |
 | `LARK_CHANNEL_DSH_BIN` | 指定 `dsh` 启动器路径，覆盖 `PATH` 自动发现（引导/检测都读） |
 | `LARK_CHANNEL_LOG_DAYS` | 日志保留天数（默认 30） |
-| `LARK_CHANNEL_CHANNEL` | **内部变量**：由微信运行路径设置，让 agent 拿到微信版系统提示词；不要手工设置 |
+| `LARK_CHANNEL_CHANNEL` | **内部变量**：由微信/微信客服运行路径设置（`weixin` / `wecom-kf`），让 agent 拿到对应渠道的系统提示词；不要手工设置 |
 | `LARKSUITE_CLI_CONFIG_DIR` | 注入 agent 子进程，指向当前 profile 的 lark-cli 目录（飞书通路） |
 | `DSH_PERMISSION_MODE` | 注入 DSH 子进程的权限模式，由 profile `permissions` 推导 |
 

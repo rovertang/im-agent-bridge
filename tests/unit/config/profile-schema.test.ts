@@ -604,6 +604,19 @@ describe('profile schema', () => {
     expect(profileChannelKind(weixin)).toBe('weixin');
   });
 
+  it('normalises a wecom-kf profile without Feishu accounts', () => {
+    const kf = normalizeProfileConfig({
+      schemaVersion: 2,
+      agentKind: 'dsh',
+      channel: { kind: 'wecom-kf' },
+      dsh: { binaryPath: '/usr/local/bin/dsh' },
+    });
+    expect(kf.channel).toEqual({ kind: 'wecom-kf' });
+    expect(kf.accounts).toBeUndefined();
+    expect(kf.weixin).toBeUndefined();
+    expect(profileChannelKind(kf)).toBe('wecom-kf');
+  });
+
   it('rejects a malformed or unknown channel kind instead of silently falling back to lark', () => {
     expect(() =>
       normalizeProfileConfig({
@@ -612,7 +625,7 @@ describe('profile schema', () => {
         accounts: { app },
         channel: { kind: 'telegram' },
       }),
-    ).toThrow(/channel\.kind must be lark or weixin/);
+    ).toThrow(/channel\.kind must be lark, weixin, or wecom-kf/);
     expect(() =>
       normalizeProfileConfig({
         schemaVersion: 2,

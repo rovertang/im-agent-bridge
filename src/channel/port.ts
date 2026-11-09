@@ -25,7 +25,7 @@
  */
 
 /** Channel implementations the port knows about. */
-export type ChannelKind = 'lark' | 'weixin';
+export type ChannelKind = 'lark' | 'weixin' | 'wecom-kf';
 
 /** The bot's own identity on a channel (resolved after the channel connects). */
 export interface ChannelIdentity {

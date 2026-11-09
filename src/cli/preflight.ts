@@ -63,11 +63,43 @@ export interface PreFlightOptions {
 }
 
 export async function preFlightChecks(opts: PreFlightOptions): Promise<void> {
-  if (opts.profileConfig && profileChannelKind(opts.profileConfig) === 'weixin') {
-    await checkWeixinProfile(opts);
-    return;
+  if (opts.profileConfig) {
+    const channel = profileChannelKind(opts.profileConfig);
+    if (channel === 'weixin') {
+      await checkWeixinProfile(opts);
+      return;
+    }
+    if (channel === 'wecom-kf') {
+      await checkWecomKfProfile(opts);
+      return;
+    }
   }
   await checkLarkCli(opts);
+}
+
+/**
+ * 微信客服 preflight: the hand-edited channel config must be complete and the
+ * local agent binary available; no lark-cli / Feishu app credentials apply.
+ */
+async function checkWecomKfProfile(opts: PreFlightOptions): Promise<void> {
+  const profileConfig = opts.profileConfig;
+  const appPaths = opts.appPaths;
+  if (!profileConfig || !appPaths) return;
+  const { requireWecomKfChannelConfig } = await import('../runtime/wecom-kf-profile');
+  const { config, account } = await requireWecomKfChannelConfig(
+    profileConfig,
+    appPaths.profileDir,
+  );
+  console.log(
+    `✓ 微信客服配置就绪: open_kfid=${account.openKfId} ` +
+      `接收模式=${config.receive.mode}`,
+  );
+  const { checkRuntimeAgentAvailability, createRuntimeAgent } = await import(
+    '../runtime/agent-runtime'
+  );
+  const agent = createRuntimeAgent(profileConfig, appPaths);
+  const availability = await checkRuntimeAgentAvailability(agent);
+  if (!availability.ok) throw availability.error;
 }
 
 /**

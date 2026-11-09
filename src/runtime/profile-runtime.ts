@@ -38,6 +38,11 @@ import {
   type ProfileConfig,
   type RootConfig,
 } from '../config/profile-schema';
+import {
+  createWecomKfConfigTemplate,
+  saveWecomKfChannelConfig,
+  wecomKfChannelConfigPath,
+} from '../channel/wecom-kf/config';
 import { permissionsToLegacySandbox } from '../config/permissions';
 import type { AppConfig, SecretInput, TenantBrand } from '../config/schema';
 import { isComplete, isSecretRef, secretKeyForApp } from '../config/schema';
@@ -86,13 +91,14 @@ export interface ProfileRuntime {
   profile: string;
 }
 
-/** Narrow a runtime to its Lark config, failing loudly for weixin profiles. */
+/** Narrow a runtime to its Lark config, failing loudly for non-lark profiles. */
 export function requireLarkRuntimeCfg(
   runtime: ProfileRuntime,
 ): AppConfig & { agentKind?: AgentKind } {
   if (!runtime.cfg) {
     throw new Error(
-      `profile「${runtime.profile}」是微信渠道（weixin），没有飞书 app 配置；该操作只适用于 lark profile。`,
+      `profile「${runtime.profile}」是微信渠道（weixin/wecom-kf），` +
+        '没有飞书 app 配置；该操作只适用于 lark profile。',
     );
   }
   return runtime.cfg;
@@ -103,8 +109,8 @@ export function normalizeProfileChannelOption(
   value: string | undefined,
 ): ProfileChannelKind | undefined {
   if (value === undefined) return undefined;
-  if (value === 'lark' || value === 'weixin') return value;
-  throw new Error(`channel must be lark or weixin: ${value}`);
+  if (value === 'lark' || value === 'weixin' || value === 'wecom-kf') return value;
+  throw new Error(`channel must be lark, weixin, or wecom-kf: ${value}`);
 }
 
 export interface MaterializeEnvSecretForServiceOptions {
@@ -134,9 +140,10 @@ export async function resolveProfileRuntime(
   const requestedChannel = normalizeProfileChannelOption(opts.channel);
   const rootDir = opts.config ? dirname(opts.config) : undefined;
   const recoveryConfigFile = opts.config ?? resolveAppPaths({ rootDir }).configFile;
-  // The legacy lark-cli overlay is a Feishu-only recovery artifact: a weixin
-  // profile never runs lark-cli, so skip touching config.json for it.
-  if (requestedChannel !== 'weixin' && (await hasLegacyLarkCliSourceOverlay(recoveryConfigFile))) {
+  // The legacy lark-cli overlay is a Feishu-only recovery artifact: non-lark
+  // profiles never run lark-cli, so skip touching config.json for them.
+  if (!isNonLarkChannel(requestedChannel) &&
+      (await hasLegacyLarkCliSourceOverlay(recoveryConfigFile))) {
     await recoverLegacyLarkCliSourceOverlay(recoveryConfigFile);
   }
   const requestedAgent = agentKindFromString(opts.agent);
@@ -221,9 +228,9 @@ export async function resolveProfileRuntime(
         workspace: defaultWorkspaceUpgrade.changed,
       });
     }
-    if (profileChannelKind(profileConfig) === 'weixin') {
-      // No Feishu app config exists for a weixin profile: skip the lark
-      // credential bootstrap/migration/secret-migration path entirely.
+    if (isNonLarkChannel(profileChannelKind(profileConfig))) {
+      // No Feishu app config exists for a weixin/wecom-kf profile: skip the
+      // lark credential bootstrap/migration/secret-migration path entirely.
       return { profileConfig, configPath, appPaths, profile };
     }
     assertBootstrapAppMatchesExistingProfile(opts, profile, profileConfig);
@@ -233,10 +240,11 @@ export async function resolveProfileRuntime(
 
   const existing = await loadConfig(configPath);
   if (isComplete(existing)) {
-    if (requestedChannel === 'weixin') {
+    if (isNonLarkChannel(requestedChannel)) {
       throw new Error(
-        '当前 config.json 是旧版单 profile 飞书配置，无法用它创建微信渠道 profile；' +
-          '请先运行 `lark-channel-bridge run` 完成迁移后，再执行 `profile create <name> --channel weixin`。',
+        '当前 config.json 是旧版单 profile 飞书配置，无法用它创建非飞书渠道 profile；' +
+          '请先运行 `lark-channel-bridge run` 完成迁移后，再执行 ' +
+          `\`profile create <name> --channel ${requestedChannel}\`。`,
       );
     }
     assertBootstrapAppMatchesExistingConfig(opts, profile, existing);
@@ -259,13 +267,21 @@ export async function resolveProfileRuntime(
   }
   const bootstrapAgent = resolveBootstrapAgent(requestedAgent, profile) ?? 'claude';
   const workspace = opts.workspace;
-  if (requestedChannel === 'weixin') {
-    const profileConfig = await createWeixinRuntimeProfileConfig({
-      agentKind: bootstrapAgent,
-      ...(workspace ? { workspace } : {}),
-      defaultWorkspace: appPaths.defaultWorkspaceDir,
-      profileDir: appPaths.profileDir,
-    });
+  if (isNonLarkChannel(requestedChannel)) {
+    const profileConfig =
+      requestedChannel === 'wecom-kf'
+        ? await createWecomKfRuntimeProfileConfig({
+            agentKind: bootstrapAgent,
+            ...(workspace ? { workspace } : {}),
+            defaultWorkspace: appPaths.defaultWorkspaceDir,
+            profileDir: appPaths.profileDir,
+          })
+        : await createWeixinRuntimeProfileConfig({
+            agentKind: bootstrapAgent,
+            ...(workspace ? { workspace } : {}),
+            defaultWorkspace: appPaths.defaultWorkspaceDir,
+            profileDir: appPaths.profileDir,
+          });
     const root = createRootConfig(profile, profileConfig);
     await saveRootConfig(root, configPath);
     await writeActiveProfile(appPaths.rootDir, profile);
@@ -327,6 +343,55 @@ async function createWeixinRuntimeProfileConfig(input: {
   return profileConfig;
 }
 
+/**
+ * Build a fresh `wecom-kf` profile: agent+workspace bootstrap, then
+ * `channel:{kind:'wecom-kf'}` and a hand-editable channel config template at
+ * `<profileDir>/wecom-kf/config.json` (0600). The operator fills in corpId /
+ * openKfId / secret / callback material; no Feishu app credentials are used.
+ */
+async function createWecomKfRuntimeProfileConfig(input: {
+  agentKind: AgentKind;
+  workspace?: string;
+  defaultWorkspace: string;
+  profileDir: string;
+}): Promise<ProfileConfig> {
+  const workspace = input.workspace
+    ? await resolveBootstrapWorkspace(input.workspace)
+    : await ensureManagedWorkspace(input.defaultWorkspace);
+  const codex =
+    input.agentKind === 'codex' ? await createBootstrapCodexConfig(undefined) : undefined;
+  const dsh = input.agentKind === 'dsh' ? await createBootstrapDshConfig(undefined) : undefined;
+  const profileConfig = createDefaultProfileConfig({
+    agentKind: input.agentKind,
+    channel: { kind: 'wecom-kf' },
+    ...(codex ? { codex } : {}),
+    ...(dsh ? { dsh } : {}),
+  });
+  profileConfig.workspaces = {
+    ...profileConfig.workspaces,
+    default: workspace,
+  };
+  if (profileConfig.codex?.inheritCodexHome === false) {
+    await mkdir(join(input.profileDir, 'codex-home'), { recursive: true });
+  }
+  // Create the hand-editable config skeleton once; never overwrite an existing
+  // file, so re-running `profile create`/`run` cannot clobber filled secrets.
+  const configFile = wecomKfChannelConfigPath(input.profileDir);
+  try {
+    await readFile(configFile, 'utf8');
+  } catch {
+    await saveWecomKfChannelConfig(input.profileDir, createWecomKfConfigTemplate());
+    console.log(`微信客服配置模板已生成：${configFile}`);
+    console.log('  请填写 corpId / openKfId / secret / 回调 URL / Token / EncodingAESKey 后启动。');
+  }
+  return profileConfig;
+}
+
+/** True for channels that are not Feishu/Lark and have no lark-cli app config. */
+export function isNonLarkChannel(kind: ProfileChannelKind | undefined): boolean {
+  return kind === 'weixin' || kind === 'wecom-kf';
+}
+
 async function ensureManagedWorkspace(path: string): Promise<string> {
   await mkdir(path, { recursive: true, mode: 0o700 });
   return realpath(path);
@@ -344,13 +409,21 @@ async function bootstrapProfileIntoExistingRoot(args: {
   const { rootConfig, profile, requestedAgent, requestedChannel, opts, appPaths, configPath } =
     args;
   const bootstrapAgent = resolveBootstrapAgent(requestedAgent, profile) ?? 'claude';
-  if (requestedChannel === 'weixin') {
-    const profileConfig = await createWeixinRuntimeProfileConfig({
-      agentKind: bootstrapAgent,
-      ...(opts.workspace ? { workspace: opts.workspace } : {}),
-      defaultWorkspace: appPaths.defaultWorkspaceDir,
-      profileDir: appPaths.profileDir,
-    });
+  if (isNonLarkChannel(requestedChannel)) {
+    const profileConfig =
+      requestedChannel === 'wecom-kf'
+        ? await createWecomKfRuntimeProfileConfig({
+            agentKind: bootstrapAgent,
+            ...(opts.workspace ? { workspace: opts.workspace } : {}),
+            defaultWorkspace: appPaths.defaultWorkspaceDir,
+            profileDir: appPaths.profileDir,
+          })
+        : await createWeixinRuntimeProfileConfig({
+            agentKind: bootstrapAgent,
+            ...(opts.workspace ? { workspace: opts.workspace } : {}),
+            defaultWorkspace: appPaths.defaultWorkspaceDir,
+            profileDir: appPaths.profileDir,
+          });
     const nextRoot: RootConfig = {
       ...rootConfig,
       profiles: {
@@ -679,7 +752,7 @@ export async function materializeEnvSecretForService(
     if (!profileConfig) throw new Error(`profile not found: ${profile}`);
     // Weixin credentials live in the profile state dir, not in config.json, so
     // there is no env-backed app secret to materialize for the service.
-    if (profileChannelKind(profileConfig) === 'weixin') return false;
+    if (isNonLarkChannel(profileChannelKind(profileConfig))) return false;
     const cfg = runtimeProfileConfig(rootConfig, profile);
     if (!isEnvBackedSecret(cfg.accounts.app.secret)) return false;
 

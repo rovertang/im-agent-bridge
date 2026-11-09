@@ -3,6 +3,7 @@ import { createInterface } from 'node:readline';
 import { paths } from '../../config/paths';
 import { loadRootConfig, readActiveProfile } from '../../config/profile-store';
 import { profileChannelKind } from '../../config/profile-schema';
+import { loadWecomKfChannelConfig } from '../../channel/wecom-kf/config';
 import { daemonStderrPath, daemonStdoutPath, SUPERVISOR_SERVICE_ID } from '../../daemon/paths';
 import {
   getServiceAdapter,
@@ -19,6 +20,7 @@ import {
   registryAppIdForProfile,
 } from '../../runtime/channel-identity';
 import { requireWeixinAccountCredential } from '../../runtime/weixin-profile';
+import { requireWecomKfChannelConfig } from '../../runtime/wecom-kf-profile';
 import { isAlive, readAndPrune, type ProcessEntry } from '../../runtime/registry';
 import { checkRuntimeLock, clearRuntimeLockArtifacts, type RuntimeLockMeta } from '../../runtime/locks';
 import { preFlightChecks } from '../preflight';
@@ -89,7 +91,12 @@ function serviceFileExists(serviceId: string): boolean {
 async function lookupProfileEntry(profile: string): Promise<ProcessEntry | undefined> {
   const runtime = await maybeResolveProfileRuntime(profile);
   if (!runtime) return undefined;
-  const appId = registryAppIdForProfile(runtime.profileConfig);
+  const appId = registryAppIdForProfile(
+    runtime.profileConfig,
+    profileChannelKind(runtime.profileConfig) === 'wecom-kf'
+      ? (await loadWecomKfChannelConfig(runtime.appPaths.profileDir))?.openKfId
+      : undefined,
+  );
   if (!appId) return undefined;
   return readAndPrune().find(
     (e) => e.appId === appId && e.profileName === profile && Boolean(e.botName),
@@ -182,6 +189,12 @@ async function ensureBridgeConfigured(
       runtime.appPaths.profileDir,
       runtime.profile,
     );
+    return runtime;
+  }
+  if (profileChannelKind(runtime.profileConfig) === 'wecom-kf') {
+    // 微信客服 likewise has no Feishu app credentials; validate the
+    // hand-edited channel config before installing the service.
+    await requireWecomKfChannelConfig(runtime.profileConfig, runtime.appPaths.profileDir);
     return runtime;
   }
   const cfg = requireLarkRuntimeCfg(runtime);
@@ -316,8 +329,14 @@ async function reportConnectAfter(
   fn: () => ServiceResultLike,
 ): Promise<void> {
   const runtime = await resolveProfileRuntime({ profile, allowBootstrap: false });
-  const isWeixin = profileChannelKind(runtime.profileConfig) === 'weixin';
-  const appId = registryAppIdForProfile(runtime.profileConfig) ?? '';
+  const channel = profileChannelKind(runtime.profileConfig);
+  const appId =
+    registryAppIdForProfile(
+      runtime.profileConfig,
+      channel === 'wecom-kf'
+        ? (await loadWecomKfChannelConfig(runtime.appPaths.profileDir))?.openKfId
+        : undefined,
+    ) ?? '';
   const beforePids = new Set(
     readAndPrune()
       .filter((e) => e.appId === appId && e.profileName === profile)
@@ -337,7 +356,8 @@ async function reportConnectAfter(
   if (entry) {
     const verbZh = verb === 'started' ? '已启动' : '已重启';
     const agent = agentDisplay(entry.agentKind);
-    const subject = isWeixin ? '微信账号' : 'bot';
+    const subject =
+      channel === 'weixin' ? '微信账号' : channel === 'wecom-kf' ? '微信客服' : 'bot';
     console.log(
       `✓ ${verbZh}  ${subject}: ${entry.botName} (${entry.appId})  agent: ${agent.displayName} (${agent.id})  进程: ${entry.id}`,
     );
@@ -362,15 +382,22 @@ export async function runServiceStart(opts: ServiceStartOptions = {}): Promise<v
   }
   const runtime = await ensureBridgeConfigured(opts);
   const { profile, profileConfig, appPaths, configPath } = runtime;
-  const isWeixin = profileChannelKind(profileConfig) === 'weixin';
+  const channel = profileChannelKind(profileConfig);
+  const isNonLark = channel !== 'lark';
   const adapter = requireAdapter('start', profile, classicRunArgs(profile));
   await assertLockNotHeldByAnotherRuntime('profile', appPaths.profileLockFile, adapter, opts);
-  const appLockTarget = appLockTargetForProfile(appPaths, profileConfig);
+  const appLockTarget = appLockTargetForProfile(
+    appPaths,
+    profileConfig,
+    channel === 'wecom-kf'
+      ? (await loadWecomKfChannelConfig(appPaths.profileDir))?.openKfId
+      : undefined,
+  );
   if (appLockTarget) {
     await assertLockNotHeldByAnotherRuntime('app', appLockTarget, adapter, opts);
   }
   let bridgeConfig: AppConfig | undefined;
-  if (!isWeixin) {
+  if (!isNonLark) {
     let cfg = requireLarkRuntimeCfg(runtime);
     const materializedEnvSecret = await materializeEnvSecretForService({ profile });
     if (materializedEnvSecret) {
@@ -388,7 +415,7 @@ export async function runServiceStart(opts: ServiceStartOptions = {}): Promise<v
     ...(bridgeConfig ? { bridgeConfig } : {}),
     profileConfig,
     appPaths,
-    ...(isWeixin
+    ...(isNonLark
       ? {}
       : {
           larkChannel: {
@@ -439,9 +466,9 @@ export async function runServiceStart(opts: ServiceStartOptions = {}): Promise<v
 async function runServiceStartWebUi(opts: ServiceStartOptions): Promise<void> {
   const runtime = await ensureBridgeConfigured(opts);
   const { profile, profileConfig, appPaths, configPath } = runtime;
-  if (profileChannelKind(profileConfig) === 'weixin') {
+  if (profileChannelKind(profileConfig) !== 'lark') {
     throw new Error(
-      '微信渠道 profile 暂不支持机器级控制面服务（--web-ui 只托管飞书渠道）：' +
+      '非飞书渠道（微信渠道 / 微信客服）profile 暂不支持机器级控制面服务（--web-ui 只托管飞书渠道）：' +
         `请使用 \`lark-channel-bridge start --profile ${profile}\` 安装独立后台服务。`,
     );
   }

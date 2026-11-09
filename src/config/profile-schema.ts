@@ -115,7 +115,7 @@ export interface MeetingConfig {
 export type LarkCliIdentityPreset = 'bot-only' | 'user-default';
 
 /** Chat platform transport a profile is bound to. */
-export type ProfileChannelKind = 'lark' | 'weixin';
+export type ProfileChannelKind = 'lark' | 'weixin' | 'wecom-kf';
 
 /**
  * Channel transport selection for a profile. Absent means `lark` (the only
@@ -501,8 +501,8 @@ function normalizeChannel(input: unknown): ProfileChannelConfig | undefined {
     throw new Error('channel must be an object');
   }
   const kind = (input as { kind?: unknown }).kind;
-  if (kind === 'lark' || kind === 'weixin') return { kind };
-  throw new Error('channel.kind must be lark or weixin');
+  if (kind === 'lark' || kind === 'weixin' || kind === 'wecom-kf') return { kind };
+  throw new Error('channel.kind must be lark, weixin, or wecom-kf');
 }
 
 /**

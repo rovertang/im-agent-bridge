@@ -33,7 +33,7 @@ import { checkRuntimeLock } from './locks';
  * prune stale entries using runtime lock state, then rewrite atomically.
  */
 
-export type RegistryTenant = TenantBrand | 'weixin';
+export type RegistryTenant = TenantBrand | 'weixin' | 'wecom-kf';
 
 export interface ProcessEntry {
   /** 4-char random hex, stable for this process's lifetime. */
@@ -68,8 +68,11 @@ function isValidEntry(e: unknown): e is ProcessEntry {
     typeof x.id === 'string' &&
     typeof x.pid === 'number' &&
     typeof x.appId === 'string' &&
-    (x.tenant === 'feishu' || x.tenant === 'lark' || x.tenant === 'weixin') &&
-    (x.channel === undefined || x.channel === 'lark' || x.channel === 'weixin') &&
+    (x.tenant === 'feishu' || x.tenant === 'lark' || x.tenant === 'weixin' || x.tenant === 'wecom-kf') &&
+    (x.channel === undefined ||
+      x.channel === 'lark' ||
+      x.channel === 'weixin' ||
+      x.channel === 'wecom-kf') &&
     typeof x.profileName === 'string' &&
     (x.agentKind === 'claude' || x.agentKind === 'codex' || x.agentKind === 'dsh') &&
     typeof x.configPath === 'string' &&

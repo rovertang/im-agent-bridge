@@ -26,6 +26,13 @@ import {
 import { runStart } from './commands/start';
 import { runUi } from './commands/ui';
 import { runWeixinLogin, runWeixinSend } from './commands/weixin';
+import {
+  runKfCallback,
+  runKfCheck,
+  runKfConfig,
+  runKfSend,
+  runKfSync,
+} from './commands/wecom-kf';
 
 const program = new Command();
 
@@ -86,7 +93,7 @@ profile
 profile
   .command('create <name>')
   .description('Create a profile from QR registration or existing app credentials')
-  .option('--channel <kind>', 'channel transport: lark (default) or weixin')
+  .option('--channel <kind>', 'channel transport: lark (default), weixin, or wecom-kf')
   .option('--agent <kind>', 'agent kind (claude, codex, or dsh)')
   .option('--workspace <path>', 'initial working directory for this profile')
   .option('--app-id <id>', 'use an existing Lark/Feishu app instead of QR app creation')
@@ -297,6 +304,98 @@ weixin
       ...(opts.config ? { config: opts.config } : {}),
       ...(opts.profile ? { profile: opts.profile } : {}),
     });
+  });
+
+const kf = program
+  .command('kf')
+  .description('微信客服 (WeCom Kefu) channel commands');
+
+kf
+  .command('config')
+  .description('Create or patch the hand-editable 微信客服 config (wecom-kf/config.json)')
+  .option('-c, --config <path>', 'path to config file')
+  .option('--profile <name>', 'profile name (defaults to active profile)')
+  .option('--corp-id <id>', '企业ID (corpid)')
+  .option('--open-kf-id <id>', '客服账号ID (open_kfid, kfc…)')
+  .option('--secret <secret>', '微信客服 Secret')
+  .option('--base-url <url>', 'API origin override (default https://qyapi.weixin.qq.com)')
+  .option('--mode <mode>', 'receive mode: callback (default), poll, or both')
+  .option('--callback-host <host>', 'local callback bind host (default 127.0.0.1)')
+  .option('--callback-port <port>', 'local callback bind port (default 8787)')
+  .option('--callback-path <path>', 'callback URL path (default /wecom-kf/callback)')
+  .option('--callback-public-url <url>', 'public callback URL configured in the WeCom console')
+  .option('--callback-token <token>', 'callback Token (must match the WeCom console)')
+  .option('--encoding-aes-key <key>', 'callback EncodingAESKey (43 chars)')
+  .option('--owner-id <external_userid>', 'bind this external_userid as the owner')
+  .option('--allow-user <external_userid...>', 'allow-list of external_userid values')
+  .option(
+    '--bind-first-user',
+    'opt in: bind the first sender as owner (only for a supervised first run)',
+  )
+  .option('--welcome-text <text>', '欢迎语 sent on the enter_session event')
+  .option('--show-progress', 'send "still running" progress messages (uses the 5-message quota)')
+  .option('--reset', 'start over from a blank template')
+  .action(async (opts: {
+    config?: string;
+    profile?: string;
+    corpId?: string;
+    openKfId?: string;
+    secret?: string;
+    baseUrl?: string;
+    mode?: string;
+    callbackHost?: string;
+    callbackPort?: string;
+    callbackPath?: string;
+    callbackPublicUrl?: string;
+    callbackToken?: string;
+    encodingAesKey?: string;
+    ownerId?: string;
+    allowUser?: string[];
+    bindFirstUser?: boolean;
+    welcomeText?: string;
+    showProgress?: boolean;
+    reset?: boolean;
+  }) => {
+    await runKfConfig(opts);
+  });
+
+kf
+  .command('callback')
+  .description('Run only the callback verification server (lets the WeCom console save the URL)')
+  .option('-c, --config <path>', 'path to config file')
+  .option('--profile <name>', 'profile name (defaults to active profile)')
+  .action(async (opts: { config?: string; profile?: string }) => {
+    await runKfCallback(opts);
+  });
+
+kf
+  .command('check')
+  .description('Validate the 微信客服 config and fetch an access token')
+  .option('-c, --config <path>', 'path to config file')
+  .option('--profile <name>', 'profile name (defaults to active profile)')
+  .action(async (opts: { config?: string; profile?: string }) => {
+    await runKfCheck(opts);
+  });
+
+kf
+  .command('send')
+  .description('Send one text message to a customer (debug aid)')
+  .requiredOption('--to <external_userid>', 'recipient external_userid')
+  .requiredOption('--text <text>', 'message body')
+  .option('-c, --config <path>', 'path to config file')
+  .option('--profile <name>', 'profile name (defaults to active profile)')
+  .action(async (opts: { to: string; text: string; config?: string; profile?: string }) => {
+    await runKfSend(opts);
+  });
+
+kf
+  .command('sync')
+  .description('Pull one batch of messages/events and print them (debug aid)')
+  .option('--limit <n>', 'max items (1-1000)')
+  .option('-c, --config <path>', 'path to config file')
+  .option('--profile <name>', 'profile name (defaults to active profile)')
+  .action(async (opts: { limit?: string; config?: string; profile?: string }) => {
+    await runKfSync(opts);
   });
 
 program.parseAsync(process.argv).catch((err: unknown) => {
