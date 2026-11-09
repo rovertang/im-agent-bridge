@@ -15,6 +15,18 @@ web/dist/
 .env.*.local
 .npmrc
 
+# Local bridge state. By default this lives outside the repo (under
+# ~/.lark-channel, or $LARK_CHANNEL_HOME), but if someone points a profile at a
+# repo-local directory these paths carry live credentials — WeChat bot tokens,
+# the 微信客服 corp secret and its callback Token/EncodingAESKey — so never let
+# git see them:
+.lark-channel/
+**/wecom-kf/config.json
+**/wecom-kf/owner.json
+**/wecom-kf/sync-*.json
+**/weixin/accounts/
+secrets.enc
+
 .DS_Store
 .idea/
 .vscode/
