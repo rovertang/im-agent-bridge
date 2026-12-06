@@ -1,3 +1,6 @@
+import { setProfileHandler } from '../cli/commands/plugin';
+import { listPlugins, pluginSettings, savePluginSettings, resolveScript, readManifest, pluginDirectory } from '../plugins/store';
+import { resolveAppPaths as resolvePluginPaths } from '../config/app-paths';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
@@ -150,6 +153,40 @@ async function route(
   // --- profiles ---
   if (path === '/api/profiles' && g) {
     sendJson(res, 200, { profiles: await listProfiles(sup, deps.rootDir) });
+    return;
+  }
+  if (path === '/api/plugins' && g) {
+    const manifests = await listPlugins(resolvePluginPaths({ rootDir: deps.rootDir }).rootDir);
+    const root = resolvePluginPaths({ rootDir: deps.rootDir }).rootDir;
+    const plugins = await Promise.all(manifests.map(async ({ id, name, version }) => {
+      const settings = await pluginSettings(root, id);
+      const ready = await resolveScript(root, { kind: 'script', plugin: id }).then(() => true, () => false);
+      return { id, name, version, enabled: settings.enabled !== false, ready };
+    }));
+    sendJson(res, 200, { plugins });
+    return;
+  }
+  if (path === '/api/plugins/config' && (g || p)) {
+    const root = resolvePluginPaths({ rootDir: deps.rootDir }).rootDir;
+    const body = p ? (await readJsonBody(req)) as { id?: string; config?: unknown } : undefined;
+    const id = body?.id ?? url.searchParams.get('id');
+    if (!id) throw new HttpError(400, 'plugin id required');
+    await readManifest(pluginDirectory(root, id));
+    const settings = await pluginSettings(root, id);
+    if (p) {
+      if (!body?.config || typeof body.config !== 'object' || Array.isArray(body.config)) throw new HttpError(400, 'Invalid plugin config');
+      await savePluginSettings(root, id, { ...settings, config: body.config as Record<string, unknown> });
+      sendJson(res, 200, { ok: true });
+    } else {
+      sendJson(res, 200, { config: settings.config ?? {} });
+    }
+    return;
+  }
+  if (path === '/api/profiles/handler' && p) {
+    const body = (await readJsonBody(req)) as { profile?: string; handler?: unknown };
+    if (!body.profile || !body.handler) throw new HttpError(400, 'profile and handler required');
+    await setProfileHandler(body.profile, body.handler, deps.rootDir);
+    sendJson(res, 200, { ok: true });
     return;
   }
   if (path === '/api/profiles/start' && p) {

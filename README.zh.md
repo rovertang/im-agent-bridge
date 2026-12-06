@@ -23,25 +23,28 @@
   bridge，bridge 拉取消息交给 agent，再用 `kf/send_msg` 回复。适合对外提供"扫码即用"的客服入口。
 - **渠道抽象（`ChannelPort`）。** 飞书、微信、微信客服是同一套端口的三个实现，以后加第四种 IM 是小范围改动。
 
+- **Profile 脚本模式与 capture 插件。** 独立于 Agent 运行本地消息处理程序，支持持久化任务、文字、链接和媒体收集。参见[脚本模式使用手册](docs/SCRIPT_PLUGINS.zh.md)。
+
 ## 三条通路，互相独立
 
 | 维度 | 飞书 / Lark | 微信 iLink | 微信客服（WeCom Kefu） |
 |---|---|---|---|
 | 绑定方式 | 扫码创建 PersonalAgent 应用，或已有 App ID + Secret | 终端扫码登录 ClawBot 账号 | 企业微信后台建客服账号 + 填回调 URL |
 | 传输 | WebSocket | HTTP 长轮询 | 企业微信事件回调（也可用轮询兜底） |
-| 消息形态 | 卡片、markdown、流式、撤回、reaction | 纯文本、append-only、typing | 纯文本、单条 ≤2048 字节、追加式 |
+| 消息形态 | 卡片、markdown、流式、撤回、reaction | 纯文本回复、脚本模式入站媒体、typing | 纯文本回复、单条 ≤2048 字节、脚本模式入站媒体 |
 | 聊天命令 | 完整命令集：`/new`、`/cd`、`/ws`、`/status`、`/config`、`/invite`、`/stop` 等 | `/help`、`/new`、`/reset`、`/stop`、`/status` | `/help`、`/new`、`/reset`、`/stop`、`/status` |
 | 群聊与文档 | 群聊、话题群、云文档评论 | 仅私聊、单账号 | 仅一对一客服会话 |
-| 访问控制 | 用户 / 群 / 管理员 | `weixin.ownerId` + `weixin.allowedUsers` | `wecomKf` 配置文件里的 owner / allow-list（默认首次消息绑定 owner） |
+| 访问控制 | 用户 / 群 / 管理员 | `weixin.ownerId` + `weixin.allowedUsers` | `wecomKf` 配置文件里的 owner / allow-list（首次消息绑定 owner 需显式启用） |
 | 后台服务 | `start/stop/restart/status/unregister`；支持 `--web-ui` 控制面 | 同样的命令，不支持 `--web-ui` | 同样的命令，不支持 `--web-ui`；回调需公网可达 |
 
-一个 profile 只属于一条通路、一种 agent。**三条通路的 session 不互通**：`/new`、`/stop` 只作用于各自
+一个 profile 只属于一条通路，可使用 Agent 或脚本处理器。**三条通路的 session 不互通**：`/new`、`/stop` 只作用于各自
 渠道。两个 profile 可以指向同一个 workspace（文件共享），但不建议这样做。
 
 ## 环境要求
 
 - Node.js **>= 20.12.0**，pnpm 10。
-- 至少安装并登录一个 agent：`claude`、`codex` 或 `dsh`（DSH 需 `dsh --version` 能跑通）。
+- Agent 模式需至少安装并登录一个 agent：`claude`、`codex` 或 `dsh`（DSH 需 `dsh --version` 能跑通）。
+- capture 插件需 Python 3.12+ 及其声明的依赖。
 - 飞书 / Lark：一个 PersonalAgent 应用（扫码向导可以创建并绑定）。
 - 微信：微信客户端 + ClawBot / iLink 能力；登录二维码需要 TTY。
 - 微信客服：企业微信管理后台的微信客服账号（corpid + 客服 Secret），以及一个**公网 HTTPS 回调地址**
@@ -141,3 +144,7 @@ pnpm ci:local        # 推送前完整检查：规则 + 测试 + 类型检查 + 
 [上游项目](https://github.com/zarazhangrui/lark-coding-agent-bridge/issues)。
 
 [MIT](./LICENSE)，继承自上游项目。
+
+### 脚本 Profile 与 capture 插件
+
+Profile 可切换为纯脚本模式，直接处理消息及媒体。详见 [脚本模式与插件使用手册](docs/SCRIPT_PLUGINS.zh.md)。

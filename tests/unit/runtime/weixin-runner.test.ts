@@ -37,7 +37,7 @@ import {
 } from '../../../src/runtime/weixin-runner';
 
 const ACCOUNT: WeixinAccount = {
-  id: 'acct@im.test',
+  id: 'example-account',
   token: 'super-secret-token',
   baseUrl: 'https://example.invalid',
   userId: 'owner-1',
@@ -194,6 +194,7 @@ interface Harness {
 }
 
 async function makeHarness(options: {
+  scriptMode?: boolean;
   scripts?: AgentScript[];
   agentKind?: 'dsh' | 'codex';
   ownerId?: string;
@@ -219,6 +220,10 @@ async function makeHarness(options: {
     ...(options.agentKind === 'codex' ? { codex: { binaryPath: '/bin/echo' } } : { dsh: { binaryPath: '/bin/echo' } }),
   });
   profileConfig.workspaces.default = await realpath(workspace);
+  if (options.scriptMode) profileConfig.handler = {
+    kind: 'script', executable: process.execPath,
+    args: ['-e', 'let s="";process.stdin.on("data",c=>s+=c);process.stdin.on("end",()=>console.log(JSON.stringify({status:"ok",reply:JSON.parse(s).text})))'],
+  };
 
   const runtime: ProfileRuntime = {
     profileConfig,
@@ -232,7 +237,7 @@ async function makeHarness(options: {
     runtime,
     account: ACCOUNT,
     port,
-    createAgent: () => agent,
+    createAgent: () => { if (options.scriptMode) throw new Error("Agent initialized"); return agent; },
     now: () => clock,
     ...(options.progressDelaysMs ? { progressDelaysMs: options.progressDelaysMs } : {}),
     ...(options.maxSessionTurns !== undefined
@@ -575,7 +580,8 @@ describe('weixin runner commands', () => {
 
     const reply = port.textAt(0);
     expect(reply).toContain('agent: dsh');
-    expect(reply).toContain(`cwd: ${runtime.profileConfig.workspaces.default}`);
+    expect(reply).toContain('cwd: …/workspace');
+    expect(reply).not.toContain(runtime.profileConfig.workspaces.default);
     expect(reply).toContain('会话: 无');
     expect(reply).toContain('运行中: 否');
     expect(reply).toContain('运行时长:');
@@ -864,3 +870,14 @@ describe('weixin runner turn store helpers', () => {
 function textOf(entry: SentMessage): string {
   return entry.payload.kind === 'text' ? entry.payload.text : '';
 }
+
+it('routes script messages without initializing an agent and keeps the access gate', async () => {
+  const { runner, port, agent } = await makeHarness({ scriptMode: true });
+  await runner.handleInbound(inbound('unlisted', 'unlisted'));
+  await runner.handleInbound(inbound('owner-1', '  original  '));
+  await runner.whenIdle();
+  expect(agent.runs).toHaveLength(0);
+  expect(port.sent).toHaveLength(1);
+  expect(port.textAt(0)).toBe('  original  ');
+  expect(port.sent[0]?.opts?.contextToken).toBe('ctx-1');
+});

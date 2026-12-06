@@ -13,6 +13,7 @@ export interface DiscoveredProfile {
   active: boolean;
   channel: ProfileChannelKind;
   agentKind: AgentKind;
+  handler?: import('../plugins/protocol').ProfileHandler;
   profileDir: string;
 }
 
@@ -54,6 +55,7 @@ export async function listAllProfiles(rootDir?: string): Promise<DiscoveredProfi
         active: name === activeProfile,
         channel: profileChannelKind(profile),
         agentKind: profile.agentKind,
+        ...(profile.handler ? { handler: profile.handler } : {}),
         profileDir: resolveAppPaths({ rootDir: rootPaths.rootDir, profile: name }).profileDir,
       };
     });

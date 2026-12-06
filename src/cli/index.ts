@@ -1,3 +1,4 @@
+import { registerPluginCommands } from './commands/plugin';
 import { Command } from 'commander';
 import pkg from '../../package.json';
 import { formatAgentPreflightDiagnostic, getAgentPreflightDiagnostic } from '../agent/preflight';
@@ -82,6 +83,7 @@ program
 const profile = program
   .command('profile')
   .description('Manage local bridge profiles');
+registerPluginCommands(program, profile);
 
 profile
   .command('list')
@@ -94,6 +96,7 @@ profile
   .command('create <name>')
   .description('Create a profile from QR registration or existing app credentials')
   .option('--channel <kind>', 'channel transport: lark (default), weixin, or wecom-kf')
+  .option('--plugin <id>', 'create a script profile using an installed plugin')
   .option('--agent <kind>', 'agent kind (claude, codex, or dsh)')
   .option('--workspace <path>', 'initial working directory for this profile')
   .option('--app-id <id>', 'use an existing Lark/Feishu app instead of QR app creation')
@@ -101,6 +104,7 @@ profile
   .option('--tenant <tenant>', 'tenant for --app-id (feishu or lark; default feishu)')
   .action(async (name: string, opts: {
     channel?: string;
+    plugin?: string;
     agent?: string;
     workspace?: string;
     appId?: string;

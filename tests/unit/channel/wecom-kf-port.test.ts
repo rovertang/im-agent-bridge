@@ -122,7 +122,7 @@ describe('WecomKfChannelPort capabilities', () => {
   it('advertises the WeCom KF capability table exactly', () => {
     const expected: ChannelCapabilities = {
       inbound: {
-        media: false,
+        media: true,
         mentions: false,
         quotes: false,
         threads: false,

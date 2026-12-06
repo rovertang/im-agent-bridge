@@ -1,3 +1,7 @@
+import { displayLocalPath } from '../core/path-privacy';
+import { rm as removeTemporaryMedia } from 'node:fs/promises';
+import { ScriptDispatcher } from '../plugins/dispatcher';
+import { join } from 'node:path';
 /**
  * 微信客服 (WeCom Kefu) DM → DSH session orchestration.
  *
@@ -46,6 +50,7 @@ import type { ProfileRuntime } from './profile-runtime';
 import { RunExecutor, type RunExecution } from './run-executor';
 
 export interface WecomKfRunnerDeps {
+  loadMedia?: (msg: WecomKfInboundMessage) => Promise<import('../plugins/protocol').ScriptAttachment[]>;
   runtime: ProfileRuntime;
   account: WecomKfAccount;
   port: WecomKfChannelPort;
@@ -78,6 +83,7 @@ export interface WecomKfRunner {
    * finishes. The transport awaits this method per item, and blocking it for a
    * long run would stop the callback/poll loop from reading `/stop`.
    */
+  ready?(): Promise<void>;
   handleInbound(msg: WecomKfInboundMessage): Promise<void>;
   /** Resolve once the queue has drained and no run is active. */
   whenIdle(): Promise<void>;
@@ -295,9 +301,12 @@ class WecomKfRunnerImpl implements WecomKfRunner {
   private readonly runtime: ProfileRuntime;
   private readonly port: WecomKfChannelPort;
   private readonly now: () => number;
-  private readonly agent: AgentAdapter;
+  private readonly agent!: AgentAdapter;
+  private readonly loadMedia?: WecomKfRunnerDeps['loadMedia'];
+  private script?: ScriptDispatcher;
+  private scriptReady?: Promise<void>;
   private readonly capability: AgentCapability;
-  private readonly executor: RunExecutor;
+  private readonly executor!: RunExecutor;
   private readonly startedAt: number;
   private readonly progressDelaysMs: readonly number[];
   private readonly maxSessionTurns: number;
@@ -317,6 +326,7 @@ class WecomKfRunnerImpl implements WecomKfRunner {
 
   constructor(deps: WecomKfRunnerDeps) {
     this.runtime = deps.runtime;
+    this.loadMedia = deps.loadMedia;
     this.port = deps.port;
     this.now = deps.now ?? Date.now;
     this.startedAt = this.now();
@@ -327,6 +337,14 @@ class WecomKfRunnerImpl implements WecomKfRunner {
     this.openKfId = deps.account.openKfId;
     this.activity = new WecomKfActivityStore(this.runtime.appPaths.profileDir, this.openKfId);
     this.capability = capabilityFor(deps.runtime.profileConfig);
+    const handler = deps.runtime.profileConfig.handler;
+    if (handler?.kind === 'script') {
+      this.script = new ScriptDispatcher(deps.runtime.appPaths.rootDir,
+        join(deps.runtime.appPaths.profileDir, 'script-jobs'), handler,
+        async (message, route, text) => { await this.port.send(message.scope, { kind: 'text', text }); });
+      this.scriptReady = this.script.start();
+      return;
+    }
     this.agent =
       deps.createAgent?.() ??
       createRuntimeAgent(deps.runtime.profileConfig, {
@@ -342,6 +360,8 @@ class WecomKfRunnerImpl implements WecomKfRunner {
       now: this.now,
     });
   }
+
+  async ready(): Promise<void> { await this.scriptReady; }
 
   handleInbound(msg: WecomKfInboundMessage): Promise<void> {
     const task = this.inboundTail.then(() => this.acceptInbound(msg));
@@ -371,6 +391,22 @@ class WecomKfRunnerImpl implements WecomKfRunner {
       return;
     }
 
+    if (this.script) {
+      await this.scriptReady;
+      const attachments = await (this.loadMedia?.(msg) ?? Promise.resolve(msg.msgType === 'text' || msg.msgType === 'link' ? [] : [{ kind: msg.msgType, name: msg.msgType, error: 'Media unavailable' }]));
+      try {
+        await this.script.accept({
+          protocolVersion: 1, channel: 'wecom-kf', profile: this.runtime.profile,
+          id: msg.msgid, scope: peer, receivedAt: msg.receivedAt,
+          sentAt: msg.sendTime === undefined ? undefined : msg.sendTime * 1000,
+          text: msg.raw.text?.content ?? msg.raw.link?.url ?? msg.text,
+          attachments,
+        });
+      } finally {
+        await Promise.all(attachments.map(a => 'path' in a && a.path ? removeTemporaryMedia(a.path, { force: true }) : Promise.resolve()));
+      }
+      return;
+    }
     const idle = await this.recordActivity(peer);
     if (msg.msgType !== 'text') {
       await this.send(peer, WECOM_KF_TEXT_ONLY_HINT);
@@ -393,6 +429,8 @@ class WecomKfRunnerImpl implements WecomKfRunner {
   }
 
   async whenIdle(): Promise<void> {
+    await this.scriptReady;
+    await this.script?.whenIdle();
     await this.inboundTail;
     // Loop until the tail stops moving: tasks enqueued while we were awaiting
     // the previous tail must also settle before the queue counts as idle.
@@ -406,6 +444,8 @@ class WecomKfRunnerImpl implements WecomKfRunner {
   async stop(): Promise<void> {
     if (this.stopped) return;
     this.stopped = true;
+    await this.scriptReady?.catch(() => undefined);
+    await this.script?.stop();
     await this.inboundTail;
     const current = this.current;
     if (current) {
@@ -501,7 +541,7 @@ class WecomKfRunnerImpl implements WecomKfRunner {
       '微信客服私聊状态',
       `- agent: ${profileConfig.agentKind}`,
       `- model: ${model}`,
-      `- cwd: ${cwd}`,
+      `- cwd: ${displayLocalPath(cwd)}`,
       `- 会话: ${session?.sessionId ? '有' : '无'}`,
       `- 运行中: ${this.current && this.currentPeer === peer ? '是' : '否'}`,
       `- 轮次: ${this.turns.get(peer) ?? 0}/${this.maxSessionTurns}`,

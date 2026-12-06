@@ -79,7 +79,7 @@ class ManagedProfile {
     private configPath: string,
     private cfg: AppConfig,
     private profileConfig: ProfileConfig,
-    private agent: AgentAdapter,
+    private agent: AgentAdapter | undefined,
     private sessions: SessionStore,
     private sessionCatalog: SessionCatalog,
     private workspaces: WorkspaceStore,
@@ -112,6 +112,7 @@ class ManagedProfile {
         tenant: this.cfg.accounts.app.tenant,
         profileName: this.appPaths.profile,
         agentKind: this.profileConfig.agentKind,
+        handlerKind: this.profileConfig.handler?.kind,
         configPath: this.configPath,
         version: pkg.version,
         registryFile: this.appPaths.userRegistryFile,
@@ -215,6 +216,9 @@ class ManagedProfile {
       });
       // ManagedProfile is the lark control-plane wrapper; it is only ever
       // constructed for lark profiles (startProfile rejects weixin).
+      if (this.profileConfig.handler?.kind === 'script' || nextRuntime.profileConfig.handler?.kind === 'script') {
+        throw new Error('Script profiles require stop/start to restart');
+      }
       const next = requireLarkRuntimeCfg(nextRuntime);
       if (!isComplete(next)) throw new Error('config incomplete after change');
       assertReconnectAgentKindUnchanged(this.profileConfig.agentKind, nextRuntime.profileConfig.agentKind);
@@ -222,8 +226,10 @@ class ManagedProfile {
         ...nextRuntime.appPaths,
         configPath: nextRuntime.configPath,
       });
-      const availability = await checkRuntimeAgentAvailability(nextAgent);
-      if (!availability.ok) throw availability.error;
+      if (nextAgent) {
+        const availability = await checkRuntimeAgentAvailability(nextAgent);
+        if (!availability.ok) throw availability.error;
+      }
 
       const appChanged = next.accounts.app.id !== this.cfg.accounts.app.id;
       if (appChanged) {
@@ -352,8 +358,8 @@ export class Supervisor {
       });
     }
 
-    const agent = createRuntimeAgent(profileConfig, { ...appPaths, configPath });
-    if (this.opts.runPreflight !== false) {
+    const agent = profileConfig.handler?.kind === 'script' ? undefined : createRuntimeAgent(profileConfig, { ...appPaths, configPath });
+    if (agent && this.opts.runPreflight !== false) {
       const availability = await checkRuntimeAgentAvailability(agent);
       if (!availability.ok) throw availability.error;
     }

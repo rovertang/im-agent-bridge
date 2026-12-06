@@ -13,6 +13,7 @@ import type { UiSupervisor } from './types';
 export interface ProfileSummary {
   name: string;
   agentKind: AgentKind;
+  handler?: import('../plugins/protocol').ProfileHandler;
   active: boolean;
   /** Whether the supervisor currently hosts this profile's channel. */
   running: boolean;
@@ -54,6 +55,7 @@ export async function listProfiles(
   return profiles.map((p) => ({
     name: p.name,
     agentKind: p.agentKind,
+    ...(p.handler ? { handler: p.handler } : {}),
     active: p.active,
     running: supervisor.isOnline(p.name),
   }));

@@ -76,6 +76,7 @@ export interface WeixinTransportOptions {
    */
   profileDir?: string;
   /** Inbound message sink; awaited, errors are reported but never fatal. */
+  durableInbound?: boolean;
   onMessage?: (msg: WeixinInboundMessage) => void | Promise<void>;
   /** Observe lifecycle changes (never receives secrets). */
   onStatus?: (status: WeixinTransportStatus, detail?: string) => void;
@@ -238,6 +239,7 @@ export async function startWeixinTransport(
 
         consecutiveFailures = 0;
         let changed = false;
+        const previousBuf = buf;
 
         if (typeof response.get_updates_buf === 'string' && response.get_updates_buf !== buf) {
           buf = response.get_updates_buf;
@@ -256,6 +258,7 @@ export async function startWeixinTransport(
           } catch (err) {
             // A failing handler must not stop the loop or replay the message.
             report('error', `weixin: inbound handler failed: ${errorMessage(err)}`);
+            if (opts.durableInbound) { buf = previousBuf; throw err; }
           }
 
           seenSet.add(messageId);

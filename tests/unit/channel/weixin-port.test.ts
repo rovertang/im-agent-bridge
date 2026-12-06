@@ -39,10 +39,10 @@ const BASE_URL = DEFAULT_WEIXIN_BASE_URL;
 
 function sampleAccount(overrides: Partial<WeixinAccount> = {}): WeixinAccount {
   return {
-    id: '4f0d9c1e@im.test',
+    id: 'example-bot',
     token: 'sample-bot-token',
     baseUrl: BASE_URL,
-    userId: 'scanner@im.test',
+    userId: 'example-scanner',
     name: 'bridge-bot',
     loggedInAt: '2025-01-02T03:04:05.000Z',
     ...overrides,
@@ -50,7 +50,7 @@ function sampleAccount(overrides: Partial<WeixinAccount> = {}): WeixinAccount {
 }
 
 const ACCOUNT = sampleAccount();
-const CONVERSATION = 'user@im.test';
+const CONVERSATION = 'example-user';
 
 interface SentTextMessage {
   msg: {
@@ -82,7 +82,7 @@ describe('WeixinChannelPort capabilities', () => {
   it('advertises the WeChat capability table exactly', () => {
     const expected: ChannelCapabilities = {
       inbound: {
-        media: false,
+        media: true,
         mentions: false,
         quotes: true,
         threads: false,

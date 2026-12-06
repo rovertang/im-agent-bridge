@@ -28,6 +28,10 @@ function uptime(ms: number): string {
 
 export function ProfileDetail({ profile, onBack }: { profile: string; onBack: () => void }) {
   const [info, setInfo] = useState<ProfileInfo | null>(null);
+  const [plugins, setPlugins] = useState<{ id: string; name: string; enabled: boolean; ready: boolean }[]>([]);
+  const [pluginConfig, setPluginConfig] = useState<string | null>(null);
+  useEffect(() => { void apiGet<{ plugins: typeof plugins }>("/api/plugins").then(r => setPlugins(r.plugins)).catch(() => undefined); }, []);
+  const selectedPlugin = plugins.find(p => p.id === info?.handler?.plugin);
   const [bots, setBots] = useState<BotInfo[]>([]);
   const [confirm, setConfirm] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -84,7 +88,7 @@ export function ProfileDetail({ profile, onBack }: { profile: string; onBack: ()
           <ArrowLeft />
         </Button>
         <h1 className="text-2xl font-semibold">{profile}</h1>
-        {info && <Badge variant="secondary">{info.agentKind}</Badge>}
+        {info && <Badge variant="secondary">{info.handler?.kind === "script" ? "Script" : info.agentKind}</Badge>}
         {running ? <Badge variant="success">在线</Badge> : <Badge variant="outline">未运行</Badge>}
         {!running && (
           <Button className="ml-auto" size="sm" disabled={starting} onClick={start}>
@@ -119,7 +123,49 @@ export function ProfileDetail({ profile, onBack }: { profile: string; onBack: ()
         </CardContent>
       </Card>
 
-      <ConfigView profile={profile} />
+      <Card>
+        <CardHeader><CardTitle>执行模式</CardTitle></CardHeader>
+        <CardContent>
+          <select className="rounded border bg-background p-2" disabled={running || !info}
+            value={info?.handler?.kind === "script" ? info.handler.plugin ?? "local" : "agent"}
+            onChange={async e => {
+              const value = e.target.value;
+              try {
+                await apiPost("/api/profiles/handler", { profile, handler: value === "agent" ? { kind: "agent" } : { kind: "script", plugin: value } });
+                await loadRuntime();
+                toast.success("执行模式已保存");
+              } catch (err) { toast.error(String(err)); }
+            }}>
+            <option value="agent">Agent</option>
+            {info?.handler?.kind === "script" && !info.handler.plugin && <option value="local" disabled>本地程序</option>}
+            {plugins.map(plugin => <option key={plugin.id} value={plugin.id} disabled={!plugin.ready}>{plugin.name}{!plugin.enabled ? "（已停用）" : !plugin.ready ? "（缺少依赖）" : ""}</option>)}
+          </select>
+          <p className="mt-2 text-sm text-muted-foreground">停止 Profile 后修改执行模式，启动后生效。</p>
+          {selectedPlugin && (
+            <div className="mt-3 space-y-2">
+              <Badge variant={selectedPlugin.ready ? "success" : "outline"}>{selectedPlugin.ready ? "插件就绪" : "插件不可用"}</Badge>
+              <Button className="ml-2" size="sm" variant="outline" onClick={async () => {
+                try {
+                  const result = await apiGet<{ config: Record<string, unknown> }>("/api/plugins/config?id=" + encodeURIComponent(selectedPlugin.id));
+                  setPluginConfig(JSON.stringify(result.config, null, 2));
+                } catch (err) { toast.error(String(err)); }
+              }}>配置插件</Button>
+              {pluginConfig !== null && <>
+                <textarea className="w-full rounded border bg-background p-2 font-mono text-sm" rows={10}
+                  value={pluginConfig} onChange={e => setPluginConfig(e.target.value)} aria-label="插件 JSON 配置" />
+                <Button size="sm" onClick={async () => {
+                  try {
+                    await apiPost("/api/plugins/config", { id: selectedPlugin.id, config: JSON.parse(pluginConfig) });
+                    setPluginConfig(null);
+                    toast.success("插件配置已保存");
+                  } catch (err) { toast.error(String(err)); }
+                }}>保存配置</Button>
+              </>}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+      {info?.handler?.kind !== "script" && <ConfigView profile={profile} />}
 
       <Dialog open={confirm} onOpenChange={(o) => !o && setConfirm(false)}>
         <DialogContent>

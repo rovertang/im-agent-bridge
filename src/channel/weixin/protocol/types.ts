@@ -115,6 +115,8 @@ export interface MessageItem {
   text_item?: TextItem;
   image_item?: ImageItem;
   file_item?: FileItem;
+  voice_item?: { media?: CDNMedia };
+  video_item?: { media?: CDNMedia };
 }
 
 /** Unified message (proto: WeixinMessage). */
@@ -234,7 +236,7 @@ export interface GetQrcodeStatusResp {
   status: WeixinQrStatus;
   /** Issued on `confirmed`; bot token for subsequent API calls. */
   bot_token?: string;
-  /** Issued on `confirmed`; the bot account id (`…@im.bot`). */
+  /** Issued on `confirmed`; the bot account id. */
   ilink_bot_id?: string;
   /** Issued on `confirmed`; the API base URL assigned to this bot. */
   baseurl?: string;

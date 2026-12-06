@@ -1,3 +1,5 @@
+import { normalizeHandler } from '../../plugins/protocol';
+import { resolveScript } from '../../plugins/store';
 import { existsSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { resolveAppPaths } from '../../config/app-paths';
@@ -33,6 +35,7 @@ export interface ProfileCommandOptions {
 
 export interface ProfileCreateOptions extends ProfileCommandOptions {
   agent?: string;
+  plugin?: string;
   workspace?: string;
   appId?: string;
   appSecret?: string;
@@ -70,12 +73,12 @@ export async function runProfileList(opts: ProfileCommandOptions = {}): Promise<
   const rows = profiles.map((profile) => {
     const holders = running
       .filter((entry) => entry.profileName === profile.name)
-      .map((entry) => `pid=${entry.pid} agent=${entry.agentKind}`);
+      .map((entry) => `pid=${entry.pid} agent=${entry.handlerKind === 'script' ? 'script' : entry.agentKind}`);
     return {
       active: profile.active ? '*' : '',
       profile: profile.name,
       channel: profile.channel,
-      agent: profile.agentKind,
+      agent: profile.handler?.kind === 'script' ? 'script' : profile.agentKind,
       status: holders.length > 0 ? holders.join(', ') : '-',
     };
   });
@@ -139,10 +142,12 @@ export async function runProfileCreate(
       throw new Error(`profile already exists: ${name}`);
     }
 
+    const handler = opts.plugin ? normalizeHandler({ kind: 'script', plugin: opts.plugin }) : undefined;
+    if (handler?.kind === 'script') await resolveScript(rootDir, handler);
     await resolveProfileRuntime({
       config: configFile,
       profile: name,
-      agent: opts.agent,
+      agent: handler ? 'claude' : opts.agent,
       workspace: opts.workspace,
       appId: opts.appId,
       appSecret: opts.appSecret,
@@ -150,6 +155,12 @@ export async function runProfileCreate(
       ...(requestedChannel ? { channel: requestedChannel } : {}),
       allowBootstrap: true,
     });
+    if (handler) {
+      const created = await loadRootConfig(configFile);
+      if (!created?.profiles[name]) throw new Error('Profile creation failed');
+      created.profiles[name]!.handler = handler;
+      await saveRootConfig(created, configFile);
+    }
   });
   console.log(`已创建 profile: ${name}`);
 }

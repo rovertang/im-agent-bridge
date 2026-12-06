@@ -42,7 +42,7 @@ export interface ChannelIdentity {
  */
 export interface ChannelCapabilities {
   inbound: {
-    /** Inbound images/files/audio/video can be downloaded and handed to agent runs. */
+    /** Inbound images/files/audio/video can be downloaded for message handlers. */
     media: boolean;
     /** Messages can @-mention users/bots and the mention set survives normalisation. */
     mentions: boolean;

@@ -74,7 +74,7 @@ export async function preFlightChecks(opts: PreFlightOptions): Promise<void> {
       return;
     }
   }
-  await checkLarkCli(opts);
+  if (opts.profileConfig?.handler?.kind !== 'script') await checkLarkCli(opts);
 }
 
 /**
@@ -94,6 +94,7 @@ async function checkWecomKfProfile(opts: PreFlightOptions): Promise<void> {
     `✓ 微信客服配置就绪: open_kfid=${account.openKfId} ` +
       `接收模式=${config.receive.mode}`,
   );
+  if (profileConfig.handler?.kind === 'script') return;
   const { checkRuntimeAgentAvailability, createRuntimeAgent } = await import(
     '../runtime/agent-runtime'
   );
@@ -116,7 +117,7 @@ async function checkWeixinProfile(opts: PreFlightOptions): Promise<void> {
     ...opts.weixinDeps,
   };
   await deps.ensureCredential(profileConfig, appPaths.profileDir, appPaths.profile);
-  await deps.ensureAgentAvailable(profileConfig, appPaths);
+  if (profileConfig.handler?.kind !== 'script') await deps.ensureAgentAvailable(profileConfig, appPaths);
 }
 
 const defaultWeixinDeps: WeixinPreFlightDeps = {

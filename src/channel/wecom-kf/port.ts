@@ -1,3 +1,4 @@
+import { redactLocalPaths } from '../../core/path-privacy';
 /**
  * 微信客服 (WeCom Kefu) implementation of {@link ChannelPort}.
  *
@@ -59,7 +60,7 @@ const SERVICE_STATE_RETRYABLE_CODES: readonly number[] = [95008, 95009];
 export const WECOM_KF_CAPABILITIES: ChannelCapabilities = {
   inbound: {
     // Media is not wired yet; the runner answers non-text messages with a hint.
-    media: false,
+    media: true,
     mentions: false,
     // The KF server does not expose quote/reply metadata for customer messages.
     quotes: false,
@@ -284,7 +285,7 @@ class WecomKfChannelPortImpl implements WecomKfChannelPort {
     payload: ChannelPayload,
     _opts?: ChannelSendOptions,
   ): Promise<ChannelSendResult> {
-    const text = this.toOutboundText(payload);
+    const text = redactLocalPaths(this.toOutboundText(payload));
     if (text.trim() === '') {
       throw new Error('wecom-kf: refusing to send an empty message');
     }
@@ -326,7 +327,7 @@ class WecomKfChannelPortImpl implements WecomKfChannelPort {
   }
 
   async sendWelcome(code: string, text: string): Promise<void> {
-    await this.client.sendTextOnEvent({ code, content: text });
+    await this.client.sendTextOnEvent({ code, content: redactLocalPaths(text) });
   }
 
   /**

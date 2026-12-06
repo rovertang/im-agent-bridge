@@ -1,3 +1,5 @@
+import { resolveScript } from '../plugins/store';
+import { wecomAttachments } from '../plugins/inbound-media';
 /**
  * Bring a `wecom-kf` (微信客服) profile online for the single-profile `run`
  * path.
@@ -109,7 +111,8 @@ export async function startWecomKfProfile(
       const availability = await checkRuntimeAgentAvailability(agent);
       if (!availability.ok) throw availability.error;
     });
-  await ensureAgentAvailable(runtime);
+  if (profileConfig.handler?.kind === 'script') await resolveScript(runtime.appPaths.rootDir, profileConfig.handler);
+  else await ensureAgentAvailable(runtime);
 
   const access = new WecomKfAccessPolicy(appPaths.profileDir, config);
   await access.load();
@@ -133,6 +136,7 @@ export async function startWecomKfProfile(
       channel: 'wecom-kf',
       profileName: runtime.profile,
       agentKind: profileConfig.agentKind,
+      handlerKind: profileConfig.handler?.kind,
       configPath: runtime.configPath,
       version: pkg.version,
       registryFile: appPaths.userRegistryFile,
@@ -154,6 +158,7 @@ export async function startWecomKfProfile(
           });
         }
       },
+      durableInbound: profileConfig.handler?.kind === 'script',
       onMessage: async (message) => {
         // Bind the very first sender as owner before the runner's fail-closed
         // access check runs (no-op once an owner/allow-list exists).
@@ -162,6 +167,7 @@ export async function startWecomKfProfile(
             .bindFirstUserIfEligible(message.externalUserId)
             .catch((err) => log.warn('wecom-kf', 'owner-bind-failed', { err: String(err) }));
         }
+        if (!pendingRunner && profileConfig.handler?.kind === 'script') throw new Error('Runner starting');
         await pendingRunner?.handleInbound(message);
       },
     });
@@ -175,6 +181,7 @@ export async function startWecomKfProfile(
           ...(config.welcomeText !== undefined ? { welcomeText: config.welcomeText } : {}),
         })
       : createWecomKfRunner({
+          loadMedia: msg => wecomAttachments(msg, transport!.client, appPaths.mediaDir, profileConfig.attachments),
           runtime,
           account,
           port,
@@ -183,6 +190,7 @@ export async function startWecomKfProfile(
           ...(config.welcomeText !== undefined ? { welcomeText: config.welcomeText } : {}),
         });
     runner = pendingRunner;
+    await runner.ready?.();
 
     const reportTransportStopped = (err?: unknown): void => {
       const fatal = err ?? (transport as { error?: Error } | undefined)?.error;

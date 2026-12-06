@@ -1,3 +1,4 @@
+import { normalizeHandler, type ProfileHandler } from '../plugins/protocol';
 import type {
   AppCredentials,
   AppPreferences,
@@ -134,7 +135,7 @@ export interface ProfileChannelConfig {
  * mirroring how Lark app secrets are kept out of the config file.
  */
 export interface WeixinProfileAccountConfig {
-  /** `ilink_bot_id`, e.g. `4f0d…@im.bot`. */
+  /** `ilink_bot_id` returned by Weixin login. */
   id: string;
   /** Optional display name shown by `profile list` / `weixin status`. */
   name?: string;
@@ -191,6 +192,7 @@ export interface LarkCliConfig {
 }
 
 export interface ProfileConfig {
+  handler?: ProfileHandler;
   schemaVersion: 2;
   agentKind: AgentKind;
   /** Deployment mode switch. Default 'personal'. See {@link ProfileMode}. */
@@ -306,6 +308,7 @@ export function normalizeProfileConfig(input: unknown): ProfileConfig {
   const raw = input as {
     schemaVersion?: unknown;
     agentKind?: unknown;
+    handler?: unknown;
     mode?: unknown;
     channel?: unknown;
     accounts?: unknown;
@@ -334,6 +337,8 @@ export function normalizeProfileConfig(input: unknown): ProfileConfig {
   if (raw.schemaVersion !== 2) {
     throw new Error('profile schemaVersion must be 2');
   }
+  const handler = normalizeHandler(raw.handler);
+  if (handler?.kind === 'script' && raw.agentKind === undefined) raw.agentKind = 'claude';
   if (raw.agentKind !== 'claude' && raw.agentKind !== 'codex' && raw.agentKind !== 'dsh') {
     throw new Error('agentKind must be claude, codex, or dsh');
   }
@@ -341,10 +346,10 @@ export function normalizeProfileConfig(input: unknown): ProfileConfig {
   const channelKind = channel?.kind ?? 'lark';
   const accounts = channelKind === 'lark' ? normalizeAccounts(raw.accounts) : undefined;
   const weixin = channelKind === 'weixin' ? normalizeWeixin(raw.weixin) : undefined;
-  if (raw.agentKind === 'codex' && !raw.codex) {
+  if (handler?.kind !== 'script' && raw.agentKind === 'codex' && !raw.codex) {
     throw new Error('codex profile requires codex configuration');
   }
-  if (raw.agentKind === 'dsh' && !raw.dsh) {
+  if (handler?.kind !== 'script' && raw.agentKind === 'dsh' && !raw.dsh) {
     throw new Error('dsh profile requires dsh configuration');
   }
 
@@ -366,6 +371,7 @@ export function normalizeProfileConfig(input: unknown): ProfileConfig {
   return {
     schemaVersion: 2,
     agentKind: raw.agentKind,
+    ...(handler ? { handler } : {}),
     mode: raw.mode === 'team' ? 'team' : 'personal',
     ...(channel ? { channel } : {}),
     ...(accounts ? { accounts } : {}),

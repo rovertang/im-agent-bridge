@@ -46,6 +46,7 @@ export interface ProcessEntry {
   channel?: ProfileChannelKind;
   profileName: string;
   agentKind: AgentKind;
+  handlerKind?: 'agent' | 'script';
   configPath: string;
   startedAt: string;
   version: string;
@@ -129,6 +130,7 @@ export interface RegisterArgs {
   channel?: ProfileChannelKind;
   profileName?: string;
   agentKind?: AgentKind;
+  handlerKind?: 'agent' | 'script';
   configPath: string;
   version: string;
   registryFile?: string;
@@ -151,6 +153,7 @@ export async function register(args: RegisterArgs): Promise<ProcessEntry> {
     channel: args.channel ?? 'lark',
     profileName: args.profileName ?? 'claude',
     agentKind: args.agentKind ?? 'claude',
+    ...(args.handlerKind ? { handlerKind: args.handlerKind } : {}),
     configPath: args.configPath,
     startedAt: new Date().toISOString(),
     version: args.version,

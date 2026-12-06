@@ -24,6 +24,7 @@ export interface BotInfo {
 }
 
 export interface ProfileInfo {
+  handler?: { kind: "agent" | "script"; plugin?: string; executable?: string };
   name: string;
   agentKind: AgentKind;
   active: boolean;

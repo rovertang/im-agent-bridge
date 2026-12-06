@@ -355,7 +355,7 @@ async function reportConnectAfter(
   const entry = await waitForServiceConnect(appId, profile, beforePids);
   if (entry) {
     const verbZh = verb === 'started' ? '已启动' : '已重启';
-    const agent = agentDisplay(entry.agentKind);
+    const agent = entry.handlerKind === 'script' ? { id: 'script', displayName: 'Script' } : agentDisplay(entry.agentKind);
     const subject =
       channel === 'weixin' ? '微信账号' : channel === 'wecom-kf' ? '微信客服' : 'bot';
     console.log(

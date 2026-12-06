@@ -1,3 +1,4 @@
+import { redactLocalPaths } from '../../core/path-privacy';
 /**
  * Weixin implementation of {@link ChannelPort}.
  *
@@ -12,9 +13,8 @@
  * ignores that. Every outbound chunk gets a fresh `client_id` (the
  * idempotency key) and is sent with `message_state: FINISH`.
  *
- * Media is not wired yet: the capabilities table advertises `media: false` on
- * both directions until the decrypt/upload pipeline lands, so callers gate on
- * it instead of running into the throw below.
+ * Inbound media is downloaded by the script runner. Outbound media remains
+ * unsupported by the port.
  */
 import { randomBytes } from 'node:crypto';
 
@@ -106,7 +106,7 @@ export const WEIXIN_CAPABILITIES: ChannelCapabilities = {
   inbound: {
     // Only text items reach agent runs today (see `extractInboundText`); the
     // inbound image/file decrypt pipeline is not implemented yet.
-    media: false,
+    media: true,
     mentions: false,
     quotes: true,
     threads: false,
@@ -248,7 +248,7 @@ class WeixinChannelPortImpl implements WeixinChannelPort {
     payload: ChannelPayload,
     opts?: ChannelSendOptions,
   ): Promise<ChannelSendResult> {
-    const text = this.toOutboundText(payload);
+    const text = redactLocalPaths(this.toOutboundText(payload));
     if (text === '') throw new Error('weixin: refusing to send an empty message');
 
     const chunks = splitWeixinText(text, WEIXIN_MAX_TEXT_LENGTH);

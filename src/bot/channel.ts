@@ -1,3 +1,5 @@
+import { ScriptDispatcher } from '../plugins/dispatcher';
+import { resolveAppPaths } from '../config/app-paths';
 import type {
   LarkChannel,
   LarkChannelOptions,
@@ -181,7 +183,7 @@ export interface BridgeChannel {
 
 export interface StartChannelDeps {
   cfg: AppConfig;
-  agent: AgentAdapter;
+  agent?: AgentAdapter;
   sessions: SessionStore;
   sessionCatalog?: SessionCatalog;
   workspaces: WorkspaceStore;
@@ -190,7 +192,7 @@ export interface StartChannelDeps {
 }
 
 export async function startChannel(deps: StartChannelDeps): Promise<BridgeChannel> {
-  const { cfg, agent, sessions, sessionCatalog, workspaces, controls } = deps;
+  const { cfg, sessions, sessionCatalog, workspaces, controls } = deps;
   const activeRuns = new ActiveRuns();
   // ChatModeCache stays per-bridge-instance — invalidated on restart along
   // with everything else. Topic-mode chats only need one chat.get() call ever.
@@ -198,7 +200,7 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
   // Concurrency cap — reads `preferences.maxConcurrentRuns` on each acquire,
   // so /config bumps take effect for the next run.
   const pool = new ProcessPool(() => getMaxConcurrentRuns(controls.cfg));
-  const executor = new RunExecutor({ agent, pool, activeRuns });
+
 
   // Resolve the App Secret to plaintext. The config field can be a literal
   // string, a "${VAR}" template, or a {source, id} SecretRef referencing
@@ -280,6 +282,56 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
   const channel = createLarkChannel(opts);
   const port = createLarkChannelPort(channel);
   const media = new MediaCache(channel, deps.appPaths?.mediaDir);
+  const handler = controls.profileConfig.handler;
+  if (handler?.kind === 'script') {
+    const appPaths = resolveAppPaths({ rootDir: dirname(controls.configPath), profile: controls.profile });
+    const dispatcher = new ScriptDispatcher(appPaths.rootDir, join(appPaths.profileDir, 'script-jobs'), handler,
+      async (message, route, text) => {
+        await port.send(route, { kind: 'text', text }, { replyTo: message.id });
+      });
+    channel.on({
+      message: async msg => {
+        const access = msg.chatType === 'p2p'
+          ? canUseDm(controls.profileConfig, controls, msg.senderId)
+          : canUseGroup(controls.profileConfig, controls, msg.chatId, msg.senderId);
+        if (!access.ok) return;
+        if (msg.chatType !== 'p2p' && requireMentionForChat(controls.profileConfig, controls.cfg, msg.chatId) && !msg.mentionedBot) return;
+        const attachments = await media.resolve(msg.resources.map(resource => ({ messageId: msg.messageId, resource })), controls.profileConfig.attachments);
+        await dispatcher.accept({
+          protocolVersion: 1, channel: 'lark', profile: controls.profile,
+          id: msg.messageId, scope: msg.threadId ? msg.chatId + ':' + msg.threadId : msg.chatId,
+          receivedAt: Date.now(), sentAt: msg.createTime, text: msg.content,
+
+          attachments: msg.resources.map(resource => {
+            const item = attachments.find(a => a.sourceFileKey === resource.fileKey);
+            return { kind: resource.type, name: resource.fileName ?? resource.type,
+              ...(item?.decision === 'accepted' ? { path: item.absPath } : { error: item?.rejectionReason ?? 'Media unavailable' }) };
+          }),
+        }, msg.chatId);
+      },
+    });
+    const ownerRefresh = createOwnerRefreshController({ controls, source: channel, appId: cfg.accounts.app.id });
+    try {
+      await channel.connect();
+      await ownerRefresh.start();
+      await dispatcher.start();
+    } catch (err) {
+      ownerRefresh.stop();
+      await dispatcher.stop();
+      await channel.disconnect().catch(() => undefined);
+      throw err;
+    }
+    const knownChats = startKnownChatsRefreshTimer(channel, controls);
+    return { channel, port, disconnect: async () => {
+      ownerRefresh.stop();
+      knownChats.stop();
+      await dispatcher.stop();
+      await channel.disconnect();
+    } };
+  }
+  const agent = deps.agent;
+  if (!agent) throw new Error('Agent required for agent profile');
+  const executor = new RunExecutor({ agent, pool, activeRuns });
 
   // Pending → run handoff: while a run is active on a chat, block its pending
   // queue so messages keep accumulating without flushing. When the run ends,

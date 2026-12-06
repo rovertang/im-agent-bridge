@@ -27,27 +27,31 @@ Maintained by **Rover Tang (罗孚传说)** · <https://rovertang.com>
 - **Channel abstraction (`ChannelPort`).** Feishu, WeChat and WeCom Kefu are three implementations of
   one port, so adding another IM later is a small, contained change.
 
+- **Script profiles and capture plugin.** Run trusted local message handlers without an agent,
+  with durable work queues and text, URL and media collection. See the [script guide](docs/SCRIPT_PLUGINS.zh.md).
+
 ## Three channels, independent by design
 
 | | Feishu / Lark | WeChat iLink | WeCom Kefu |
 |---|---|---|---|
 | Binding | PersonalAgent app (QR wizard, or existing App ID + Secret) | ClawBot account (scan QR in terminal) | Kefu account in the WeCom admin console + callback URL |
 | Transport | WebSocket | HTTP long polling | WeCom event callback (polling fallback available) |
-| Messages | cards, markdown, streaming, recall, reactions | plain text only, append-only, typing | plain text, ≤2048 bytes per message, append-only |
+| Messages | cards, markdown, streaming, recall, reactions | plain text replies, inbound media in script mode, typing | plain text replies, ≤2048 bytes per message, inbound media in script mode |
 | Chat commands | full set: `/new`, `/cd`, `/ws`, `/status`, `/config`, `/invite`, `/stop`, … | `/help`, `/new`, `/reset`, `/stop`, `/status` | `/help`, `/new`, `/reset`, `/stop`, `/status` |
 | Groups & docs | groups, topic groups, cloud-doc comments | DMs only, one account | one-to-one kefu sessions |
 | Access control | users / chats / admins | `weixin.ownerId` + `weixin.allowedUsers` | owner / allow-list in the channel config file (first sender becomes owner by default) |
 | Daemon | `start/stop/restart/status/unregister`; supports the `--web-ui` control plane | same commands, no `--web-ui` | same commands, no `--web-ui`; the callback must be publicly reachable |
 
-Each profile belongs to one channel and one agent. **Sessions are never shared between channels**:
+Each profile belongs to one channel and uses an agent or a script handler. **Sessions are never shared between channels**:
 `/new` and `/stop` only affect their own channel. Two profiles may point at the same workspace
 directory (files are shared), but that is not recommended.
 
 ## Requirements
 
 - Node.js **>= 20.12.0** and pnpm 10.
-- At least one agent installed and logged in: `claude`, `codex`, or `dsh` (for DSH, `dsh --version`
+- For agent profiles, at least one agent installed and logged in: `claude`, `codex`, or `dsh` (for DSH, `dsh --version`
   must work).
+- For the capture plugin, Python 3.12+ and its declared dependencies.
 - Feishu / Lark: a PersonalAgent app — the QR wizard can create and bind one.
 - WeChat: a WeChat client with ClawBot / iLink capability; the login QR code needs a TTY.
 - WeCom Kefu: a kefu account in the WeCom admin console (corpid + kefu Secret) and a **public HTTPS
@@ -152,3 +156,7 @@ Issues and pull requests about the DSH backend or the WeChat channel are welcome
 belongs to the [upstream project](https://github.com/zarazhangrui/lark-coding-agent-bridge/issues).
 
 [MIT](./LICENSE), inherited from the upstream project.
+
+### Script profiles and plugins
+
+A profile can run a local message-handler plugin independently of coding agents. See the [script profile and capture guide](docs/SCRIPT_PLUGINS.zh.md).

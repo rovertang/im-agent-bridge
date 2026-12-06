@@ -1,3 +1,7 @@
+import { displayLocalPath } from '../core/path-privacy';
+import { rm as removeTemporaryMedia } from 'node:fs/promises';
+import { weixinAttachments } from '../plugins/inbound-media';
+import { ScriptDispatcher } from '../plugins/dispatcher';
 /**
  * WeChat DM → DSH session orchestration.
  *
@@ -58,6 +62,7 @@ export interface WeixinRunner {
    * duration of a long run would stop the long-poll loop from reading `/stop`.
    * Use {@link whenIdle} to wait for queued work.
    */
+  ready?(): Promise<void>;
   handleInbound(msg: WeixinInboundMessage): Promise<void>;
   /** Resolve once the queue has drained and no run is active. */
   whenIdle(): Promise<void>;
@@ -253,9 +258,11 @@ class WeixinRunnerImpl implements WeixinRunner {
   private readonly runtime: ProfileRuntime;
   private readonly port: WeixinChannelPort;
   private readonly now: () => number;
-  private readonly agent: AgentAdapter;
+  private readonly agent!: AgentAdapter;
+  private script?: ScriptDispatcher;
+  private scriptReady?: Promise<void>;
   private readonly capability: AgentCapability;
-  private readonly executor: RunExecutor;
+  private readonly executor!: RunExecutor;
   private readonly startedAt: number;
 
   private storesPromise: Promise<Stores> | undefined;
@@ -283,6 +290,14 @@ class WeixinRunnerImpl implements WeixinRunner {
     });
     this.turns = new WeixinTurnCounter(deps.runtime.appPaths.profileDir, deps.account.id);
     this.capability = capabilityFor(deps.runtime.profileConfig);
+    const handler = deps.runtime.profileConfig.handler;
+    if (handler?.kind === 'script') {
+      this.script = new ScriptDispatcher(deps.runtime.appPaths.rootDir,
+        join(deps.runtime.appPaths.profileDir, 'script-jobs'), handler,
+        async (message, route, text) => { await this.port.send(message.scope, { kind: 'text', text }, { contextToken: route }); });
+      this.scriptReady = this.script.start();
+      return;
+    }
     this.agent =
       deps.createAgent?.() ??
       createRuntimeAgent(deps.runtime.profileConfig, {
@@ -299,11 +314,30 @@ class WeixinRunnerImpl implements WeixinRunner {
     });
   }
 
+  async ready(): Promise<void> { await this.scriptReady; }
+
   async handleInbound(msg: WeixinInboundMessage): Promise<void> {
     if (this.stopped) return;
     const access = this.accessFor(msg.peer);
     if (!access) {
       log.info('weixin', 'inbound-denied', { peerFingerprint: fingerprint(msg.peer) });
+      return;
+    }
+    if (this.script) {
+      await this.scriptReady;
+      const attachments = await weixinAttachments(msg, this.runtime.appPaths.mediaDir, this.runtime.profileConfig.attachments);
+      try {
+        await this.script.accept({
+          protocolVersion: 1, channel: 'weixin', profile: this.runtime.profile,
+          id: msg.message.message_id ?? '', scope: msg.peer, receivedAt: msg.receivedAt,
+          sentAt: msg.message.create_time_ms,
+          text: (msg.message.item_list ?? []).map(i => i.text_item?.text ?? '').filter(Boolean).join('\n'),
+          quote: (msg.message.item_list ?? []).map(i => i.ref_msg?.message_item?.text_item?.text ?? i.ref_msg?.title ?? '').filter(Boolean).join('\n'),
+          attachments,
+        }, msg.contextToken);
+      } finally {
+        await Promise.all(attachments.map(a => 'path' in a && a.path ? removeTemporaryMedia(a.path, { force: true }) : Promise.resolve()));
+      }
       return;
     }
     const text = extractInboundText(msg);
@@ -361,6 +395,8 @@ class WeixinRunnerImpl implements WeixinRunner {
   }
 
   async whenIdle(): Promise<void> {
+    await this.scriptReady;
+    await this.script?.whenIdle();
     // Loop until the tail stops moving: tasks enqueued while we were awaiting
     // the previous tail must also settle before the queue counts as idle.
     for (;;) {
@@ -373,6 +409,8 @@ class WeixinRunnerImpl implements WeixinRunner {
   async stop(): Promise<void> {
     if (this.stopped) return;
     this.stopped = true;
+    await this.scriptReady?.catch(() => undefined);
+    await this.script?.stop();
     const current = this.current;
     if (current) {
       await current.stop().catch((err) => {
@@ -474,7 +512,7 @@ class WeixinRunnerImpl implements WeixinRunner {
       '微信私聊状态',
       `- agent: ${profileConfig.agentKind}`,
       `- model: ${model}`,
-      `- cwd: ${cwd}`,
+      `- cwd: ${displayLocalPath(cwd)}`,
       `- 会话: ${(session?.sessionId || thread?.threadId) ? '有' : '无'}`,
       `- 运行中: ${this.current ? '是' : '否'}`,
       `- 轮次: ${this.turns.get(msg.peer)}/${this.maxSessionTurns}`,

@@ -1,3 +1,4 @@
+import { resolveScript } from '../plugins/store';
 import pkg from '../../package.json';
 import {
   loadWeixinAccount,
@@ -86,7 +87,8 @@ export async function startWeixinProfile(
       const availability = await checkRuntimeAgentAvailability(agent);
       if (!availability.ok) throw availability.error;
     });
-  await ensureAgentAvailable(runtime);
+  if (profileConfig.handler?.kind === 'script') await resolveScript(runtime.appPaths.rootDir, profileConfig.handler);
+  else await ensureAgentAvailable(runtime);
 
   const locks: AcquiredRuntimeLock[] = [];
   let entry: ProcessEntry | undefined;
@@ -103,6 +105,7 @@ export async function startWeixinProfile(
       channel: 'weixin',
       profileName: runtime.profile,
       agentKind: profileConfig.agentKind,
+      handlerKind: profileConfig.handler?.kind,
       configPath: runtime.configPath,
       version: pkg.version,
       registryFile: runtime.appPaths.userRegistryFile,
@@ -124,7 +127,11 @@ export async function startWeixinProfile(
           });
         }
       },
-      onMessage: (message) => pendingRunner?.handleInbound(message) ?? Promise.resolve(),
+      durableInbound: profileConfig.handler?.kind === 'script',
+      onMessage: (message) => {
+        if (!pendingRunner && profileConfig.handler?.kind === 'script') throw new Error('Runner starting');
+        return pendingRunner?.handleInbound(message) ?? Promise.resolve();
+      },
     });
     pendingRunner = deps.createRunner
       ? deps.createRunner({ runtime, account, port: transport.port })
@@ -146,6 +153,7 @@ export async function startWeixinProfile(
       (err: unknown) => reportTransportStopped(err),
     );
     runner = pendingRunner;
+    await runner.ready?.();
     // Surface the account in `ps`/`status`; a weixin transport has no bot name
     // handshake, so fall back to the account id.
     await updateEntry(

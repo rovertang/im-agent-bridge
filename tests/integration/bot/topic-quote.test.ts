@@ -689,3 +689,21 @@ async function waitFor(predicate: () => boolean, timeoutMs = 1500): Promise<void
   }
   throw new Error('timed out waiting for async work');
 }
+
+it('dispatches Lark script messages without an agent adapter', async () => {
+  const h = await createHarness();
+  h.profileConfig.handler = {
+    kind: 'script', executable: process.execPath,
+    args: ['-e', 'let s="";process.stdin.on("data",c=>s+=c);process.stdin.on("end",()=>console.log(JSON.stringify({status:"ok",reply:JSON.parse(s).text})))'],
+  };
+  h.controls.configPath = join(h.tmp.root, 'config.json');
+  const bridge = await startChannel({
+    cfg: h.profileConfig, sessions: h.sessions, workspaces: h.workspaces, controls: h.controls,
+  });
+  try {
+    await h.channel.handlers.message?.(message({ messageId: 'script-message', rootId: 'script-message', parentId: 'script-message', content: 'Capture this' }));
+    await waitFor(() => h.channel.sent.length === 1);
+    expect(JSON.stringify(h.channel.sent[0]?.content)).toContain('Capture this');
+    expect(h.agent.runOptions).toHaveLength(0);
+  } finally { await bridge.disconnect(); }
+});

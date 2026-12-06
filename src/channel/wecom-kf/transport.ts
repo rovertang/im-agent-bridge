@@ -101,6 +101,7 @@ export interface WecomKfTransportOptions {
   profileDir: string;
   receive: WecomKfReceiveOptions;
   /** Normalised inbound sink; awaited, errors are logged but never fatal. */
+  durableInbound?: boolean;
   onMessage?: (message: WecomKfInboundMessage) => void | Promise<void>;
   /** Observe lifecycle changes (never receives secrets or message text). */
   onStatus?: (status: WecomKfTransportStatus, detail?: string) => void;
@@ -535,6 +536,7 @@ export async function startWecomKfTransport(
             // A failing handler must not stop the drain or replay the message.
             log.fail('wecom-kf', error, { step: 'inbound-handler' });
             report('error', `wecom-kf: inbound handler failed: ${errorMessage(error)}`);
+            if (options.durableInbound) throw error;
           }
         } else {
           // Servicer/system item: consume it silently (msgid only, no text).

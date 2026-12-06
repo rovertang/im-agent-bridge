@@ -810,7 +810,8 @@ describe('wecom-kf runner commands', () => {
 
     const reply = port.textAt(0);
     expect(reply).toContain('agent: dsh');
-    expect(reply).toContain(`cwd: ${runtime.profileConfig.workspaces.default}`);
+    expect(reply).toContain('cwd: …/workspace');
+    expect(reply).not.toContain(runtime.profileConfig.workspaces.default);
     expect(reply).toContain('会话: 无');
     expect(reply).toContain('运行中: 否');
     expect(reply).toContain('轮次: 0/');
@@ -1218,4 +1219,23 @@ describe('wecom-kf runner ↔ real port seam', () => {
     expect(client.sendTextCalls[1]?.content).toContain('seam short');
     expect(client.sendTextCalls[1]?.content).toContain('耗时');
   });
+});
+
+it('dispatches script mode without creating the agent and preserves access checks', async () => {
+  const { runtime } = await makeRunnerRuntime();
+  runtime.profileConfig.handler = {
+    kind: 'script', executable: process.execPath,
+    args: ['-e', 'let s="";process.stdin.on("data",c=>s+=c);process.stdin.on("end",()=>console.log(JSON.stringify({status:"ok",reply:JSON.parse(s).text})))'],
+  };
+  const port = new FakePort();
+  const runner = createWecomKfRunner({ runtime, account: ACCOUNT, port,
+    createAgent: () => { throw new Error('Agent initialized'); },
+    accessFor: peer => peer === OWNER ? ALLOW : DENY,
+  });
+  runners.push(runner);
+  await runner.handleInbound(inbound('unlisted', 'denied'));
+  await runner.handleInbound(inbound(OWNER, '  original  '));
+  await runner.whenIdle();
+  expect(port.sent).toHaveLength(1);
+  expect(textOf(port.sent[0]!)).toBe('  original  ');
 });
