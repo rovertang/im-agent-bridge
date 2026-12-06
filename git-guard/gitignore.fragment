@@ -1,0 +1,6 @@
+# 按项目实际用途合并到根目录 .gitignore，并检查后续规则的覆盖关系。
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template

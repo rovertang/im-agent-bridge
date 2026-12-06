@@ -4,6 +4,8 @@
 # 规则说明：docs/GIT_COMMIT_RULES.md
 set -u
 
+sh git-guard/run-hook.sh commit-msg "$@" || exit $?
+
 if [ "${GIT_GUARD_SKIP:-}" = "1" ]; then
   echo "git-guard: 已通过 GIT_GUARD_SKIP=1 跳过提交信息检查" >&2
   exit 0

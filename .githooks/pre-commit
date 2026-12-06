@@ -4,6 +4,8 @@
 # 规则说明：docs/GIT_COMMIT_RULES.md
 set -u
 
+sh git-guard/run-hook.sh pre-commit "$@" || exit $?
+
 ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
 GUARD="$ROOT/tools/git-guard/check.mjs"
 

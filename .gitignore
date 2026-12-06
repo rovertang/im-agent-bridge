@@ -35,3 +35,15 @@ secrets.enc
 scripts/
 CHANGELOG.md
 tests-smoke/
+
+# Local environment files
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+
+# Python plugin build and local dependencies
+**/.venv/
+**/__pycache__/
+**/.pytest_cache/
+**/*.egg-info/

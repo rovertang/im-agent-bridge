@@ -4,6 +4,12 @@
 # 规则说明：docs/GIT_COMMIT_RULES.md
 set -u
 
+guard_refs=$(mktemp) || exit $?
+trap 'rm -f -- "$guard_refs"' EXIT
+trap 'exit 1' HUP INT TERM
+cat > "$guard_refs" || exit $?
+sh git-guard/run-hook.sh pre-push "$@" < "$guard_refs" || exit $?
+
 if [ "${GIT_GUARD_SKIP:-}" = "1" ]; then
   echo "git-guard: 已通过 GIT_GUARD_SKIP=1 跳过推送前检查" >&2
   exit 0
@@ -23,4 +29,8 @@ command -v node >/dev/null 2>&1 || {
 }
 
 # $1 = 远端名，$2 = 远端 URL；标准输入为待推送引用列表
-exec node "$GUARD" --pre-push "$1" "${2:-}"
+guard_local_dir=$(git rev-parse --path-format=absolute --git-common-dir) || exit $?
+if [ -z "${GIT_GUARD_IGNORE:-}" ] && [ -f "$guard_local_dir/git-guard/project-ignore" ]; then
+  export GIT_GUARD_IGNORE="$guard_local_dir/git-guard/project-ignore"
+fi
+node "$GUARD" --pre-push "$1" "${2:-}" < "$guard_refs"
