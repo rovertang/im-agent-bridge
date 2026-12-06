@@ -19,18 +19,19 @@ describe('doctor/status visible diagnostics', () => {
     await Promise.all(cleanups.splice(0).map((cleanup) => cleanup()));
   });
 
-  it('shows full local cwd and raw scope in status cards', async () => {
+  it('abbreviates local cwd and retains raw scope in status cards', async () => {
     const h = await createHarness();
     h.workspaces.setCwd('chat-1', h.tmp.workspace);
 
     await h.command('/status');
 
     const payload = JSON.stringify(h.channel.sent.at(-1)?.content);
-    expect(payload).toContain(jsonStringFragment(h.tmp.workspace));
+    expect(payload).toContain('…/workspace');
+    expect(payload).not.toContain(jsonStringFragment(h.tmp.workspace));
     expect(payload).toContain('chat-1');
   });
 
-  it('keeps doctor self-check replies free of app secrets while showing local paths', async () => {
+  it('keeps doctor self-check replies free of app secrets and abbreviates local paths', async () => {
     const h = await createHarness();
     h.controls.cfg.accounts.app.secret = 'plain-secret-value';
     const larkProfile = requireLarkProfile(h.controls.profileConfig);
@@ -40,7 +41,8 @@ describe('doctor/status visible diagnostics', () => {
 
     const payload = JSON.stringify(h.channel.sent);
     expect(payload).not.toContain('plain-secret-value');
-    expect(payload).toContain(jsonStringFragment(h.tmp.workspace));
+    expect(payload).toContain('…/workspace');
+    expect(payload).not.toContain(jsonStringFragment(h.tmp.workspace));
   });
 });
 

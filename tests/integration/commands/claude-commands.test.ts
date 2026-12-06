@@ -78,7 +78,8 @@ describe('Claude slash command visible behavior', () => {
 
     await expect(h.run(`/cd ${h.tmp.workspace}`)).resolves.toBe(true);
     const workspaceRealpath = await realpath(h.tmp.workspace);
-    expect(lastMarkdown(h.channel)).toContain(`已切换 cwd 到 \`${workspaceRealpath}\``);
+    expect(lastMarkdown(h.channel)).toContain("已切换 cwd 到 `…/workspace`");
+    expect(lastMarkdown(h.channel)).not.toContain(workspaceRealpath);
     expect(h.workspaces.cwdFor('chat-1')).toBe(workspaceRealpath);
     expect(h.sessions.getRaw('chat-1')).toBeUndefined();
   });
@@ -123,7 +124,8 @@ describe('Claude slash command visible behavior', () => {
     await expect(h.run('/ws save main')).resolves.toBe(true);
 
     expect(lastMarkdown(h.channel)).toContain('工作目录别名已保存');
-    expect(lastMarkdown(h.channel)).toContain(h.tmp.workspace);
+    expect(lastMarkdown(h.channel)).toContain("…/workspace");
+    expect(lastMarkdown(h.channel)).not.toContain(h.tmp.workspace);
   });
 
   it('handles /resume use by pinning the requested session', async () => {

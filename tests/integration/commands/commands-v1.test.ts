@@ -150,7 +150,7 @@ describe('Bridge command contracts', () => {
     expect(lastMarkdown(h.channel)).toContain('已删除工作目录别名');
   });
 
-  it('shows workspace paths in group-visible workspace replies', async () => {
+  it('abbreviates workspace paths in group-visible workspace replies', async () => {
     const h = await createHarness();
     const target = join(h.tmp.root, 'sensitive-client-name');
     await mkdir(target, { recursive: true });
@@ -159,40 +159,47 @@ describe('Bridge command contracts', () => {
     await expect(h.run(`/cd ${target}`, { chatMode: 'group' })).resolves.toBe(true);
     await expect(h.run('/ws save client', { chatMode: 'group' })).resolves.toBe(true);
     expect(lastMarkdown(h.channel)).toContain('client');
-    expect(lastMarkdown(h.channel)).toContain(targetRealpath);
+    expect(lastMarkdown(h.channel)).toContain('…/sensitive-client-name');
+    expect(lastMarkdown(h.channel)).not.toContain(targetRealpath);
 
     await expect(h.run('/ws save main', { chatMode: 'group' })).resolves.toBe(true);
     expect(lastMarkdown(h.channel)).toContain('工作目录别名已保存');
-    expect(lastMarkdown(h.channel)).toContain(targetRealpath);
+    expect(lastMarkdown(h.channel)).toContain('…/sensitive-client-name');
+    expect(lastMarkdown(h.channel)).not.toContain(targetRealpath);
 
     await expect(h.run('/ws', { chatMode: 'group' })).resolves.toBe(true);
     const card = JSON.stringify(lastContent(h.channel));
-    expect(card).toContain(jsonStringFragment(targetRealpath));
+    expect(card).toContain('…/sensitive-client-name');
+    expect(card).not.toContain(jsonStringFragment(targetRealpath));
     expect(card).not.toContain('使用 $HOME');
 
     await expect(h.run('/ws use main', { chatMode: 'group' })).resolves.toBe(true);
     expect(lastMarkdown(h.channel)).toContain('已切换到 `main`');
-    expect(lastMarkdown(h.channel)).toContain(targetRealpath);
+    expect(lastMarkdown(h.channel)).toContain('…/sensitive-client-name');
+    expect(lastMarkdown(h.channel)).not.toContain(targetRealpath);
   });
 
-  it('shows full workspace paths in p2p workspace replies', async () => {
+  it('abbreviates workspace paths in p2p workspace replies', async () => {
     const h = await createHarness();
     const target = join(h.tmp.root, 'sensitive-p2p-client');
     await mkdir(target, { recursive: true });
     const targetRealpath = await realpath(target);
 
     await expect(h.run(`/cd ${target}`)).resolves.toBe(true);
-    expect(lastMarkdown(h.channel)).toContain(targetRealpath);
+    expect(lastMarkdown(h.channel)).toContain('…/sensitive-p2p-client');
+    expect(lastMarkdown(h.channel)).not.toContain(targetRealpath);
 
     await expect(h.run('/ws save client')).resolves.toBe(true);
-    expect(lastMarkdown(h.channel)).toContain(targetRealpath);
+    expect(lastMarkdown(h.channel)).toContain('…/sensitive-p2p-client');
+    expect(lastMarkdown(h.channel)).not.toContain(targetRealpath);
 
     await expect(h.run('/ws')).resolves.toBe(true);
     const card = JSON.stringify(lastContent(h.channel));
-    expect(card).toContain(jsonStringFragment(targetRealpath));
+    expect(card).toContain('…/sensitive-p2p-client');
+    expect(card).not.toContain(jsonStringFragment(targetRealpath));
   });
 
-  it('shows invalid /cd paths in group-visible replies', async () => {
+  it('abbreviates invalid /cd paths in group-visible replies', async () => {
     const h = await createHarness();
     const file = join(h.tmp.root, 'sensitive-client-name', 'not-a-directory.txt');
     await mkdir(join(h.tmp.root, 'sensitive-client-name'), { recursive: true });
@@ -201,7 +208,8 @@ describe('Bridge command contracts', () => {
     await expect(h.run(`/cd ${file}`, { chatMode: 'group' })).resolves.toBe(true);
 
     expect(lastMarkdown(h.channel)).toContain('路径不是目录');
-    expect(lastMarkdown(h.channel)).toContain(await realpath(file));
+    expect(lastMarkdown(h.channel)).toContain('…/not-a-directory.txt');
+    expect(lastMarkdown(h.channel)).not.toContain(await realpath(file));
   });
 
   it('treats legacy document workspace commands as informational no-ops', async () => {
@@ -240,16 +248,18 @@ describe('Bridge command contracts', () => {
     expect(status).not.toContain('bypassPermissions');
     expect(status).not.toContain('workspace-write/workspace-write');
     expect(status).toContain('owner');
-    expect(status).toContain(jsonStringFragment(await realpath(h.tmp.workspace)));
+    expect(status).toContain('…/workspace');
+    expect(status).not.toContain(jsonStringFragment(await realpath(h.tmp.workspace)));
   });
 
-  it('shows workspace paths in group-visible /status replies', async () => {
+  it('abbreviates workspace paths in group-visible /status replies', async () => {
     const h = await createHarness();
 
     await expect(h.run('/status', { chatMode: 'group' })).resolves.toBe(true);
 
     const status = JSON.stringify(lastContent(h.channel));
-    expect(status).toContain(jsonStringFragment(await realpath(h.tmp.workspace)));
+    expect(status).toContain('…/workspace');
+    expect(status).not.toContain(jsonStringFragment(await realpath(h.tmp.workspace)));
     expect(status).toContain('chat-1');
   });
 

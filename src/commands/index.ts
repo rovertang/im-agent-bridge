@@ -1,3 +1,4 @@
+import { displayLocalPath } from '../core/path-privacy';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -398,7 +399,7 @@ async function handleNewChat(rawName: string, ctx: CommandContext): Promise<void
 
   // Welcome the user inside the new group with a hint about how to start.
   const welcome = sourceCwd
-    ? `🎉 群已建好，cwd 继承自原群：\`${sourceCwd}\`\n\n@我 + 任意消息开始对话。`
+    ? `🎉 群已建好，cwd 继承自原群：\`${displayLocalPath(sourceCwd)}\`\n\n@我 + 任意消息开始对话。`
     : '🎉 群已建好。\n\n@我 + 任意消息开始对话。';
   try {
     await ctx.channel.send(created.chatId, { kind: 'markdown', markdown: welcome });
@@ -431,7 +432,7 @@ async function handleCd(args: string, ctx: CommandContext): Promise<void> {
   ctx.activeRuns.interrupt(ctx.scope);
   ctx.workspaces.setCwd(ctx.scope, workspace.cwdRealpath);
   ctx.sessions.clear(ctx.scope);
-  await reply(ctx, `✓ 已切换 cwd 到 \`${workspace.cwdRealpath}\`\n（session 已重置）`);
+  await reply(ctx, `✓ 已切换 cwd 到 \`${displayLocalPath(workspace.cwdRealpath)}\`\n（session 已重置）`);
 }
 
 async function handleWs(args: string, ctx: CommandContext): Promise<void> {
@@ -475,7 +476,7 @@ async function handleWsSave(name: string, ctx: CommandContext): Promise<void> {
     return;
   }
   ctx.workspaces.saveNamed(scopedWorkspaceName(ctx, name), cwd);
-  await reply(ctx, `✓ 工作目录别名已保存：\`${name}\` → ${cwd}`);
+  await reply(ctx, `✓ 工作目录别名已保存：\`${name}\` → ${displayLocalPath(cwd)}`);
 }
 
 async function handleWsUse(name: string, ctx: CommandContext): Promise<void> {
@@ -496,7 +497,7 @@ async function handleWsUse(name: string, ctx: CommandContext): Promise<void> {
   ctx.activeRuns.interrupt(ctx.scope);
   ctx.workspaces.setCwd(ctx.scope, workspace.cwdRealpath);
   ctx.sessions.clear(ctx.scope);
-  await reply(ctx, `✓ 已切换到 \`${name}\` (${workspace.cwdRealpath})\n（session 已重置）`);
+  await reply(ctx, `✓ 已切换到 \`${name}\` (${displayLocalPath(workspace.cwdRealpath)})\n（session 已重置）`);
 }
 
 async function handleWsRemove(name: string, ctx: CommandContext): Promise<void> {
@@ -1147,7 +1148,7 @@ async function handleDoctor(args: string, ctx: CommandContext): Promise<void> {
     await reply(
       ctx,
       buildDoctorReport(ctx, {
-        workspaceCheck: `ok (${workspace.cwdRealpath})`,
+        workspaceCheck: `ok (${displayLocalPath(workspace.cwdRealpath)})`,
         echoCheck: 'run executor unavailable',
       }),
     );
@@ -1183,7 +1184,7 @@ async function handleDoctor(args: string, ctx: CommandContext): Promise<void> {
     await reply(
       ctx,
       buildDoctorReport(ctx, {
-        workspaceCheck: `ok (${workspace.cwdRealpath})`,
+        workspaceCheck: `ok (${displayLocalPath(workspace.cwdRealpath)})`,
         echoCheck: policy.rejectReason.userVisible,
       }),
     );
@@ -1192,7 +1193,7 @@ async function handleDoctor(args: string, ctx: CommandContext): Promise<void> {
   const runtimeAccess = runtimeAccessStatus(ctx.controls.profileConfig);
   const doctorReport = (echoCheck: string): string =>
     buildDoctorReport(ctx, {
-      workspaceCheck: `ok (${workspace.cwdRealpath})`,
+      workspaceCheck: `ok (${displayLocalPath(workspace.cwdRealpath)})`,
       policyCheck:
         runtimeAccess.label === 'sandbox'
           ? `ok sandbox=${policy.sandbox}`
@@ -1334,7 +1335,7 @@ function buildDoctorReport(
     'self-check: ok',
     `profile: ${ctx.controls.profile}`,
     `agent: ${ctx.agent.displayName} (${ctx.controls.profileConfig.agentKind})`,
-    `workspace: ${cwd ?? '(未设置)'}`,
+    `workspace: ${cwd ? displayLocalPath(cwd) : '(未设置)'}`,
     `workspace default: ${ctx.controls.profileConfig.workspaces.default ? 'set' : 'missing'}`,
     `${runtimeAccess.label}: ${runtimeAccess.value}`,
     `access: ${access.ok ? 'ok' : 'denied'} (${access.reason})`,

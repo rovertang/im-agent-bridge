@@ -1,3 +1,4 @@
+import { redactCardPaths } from '../core/path-privacy';
 import type { LarkChannel } from '@larksuite/channel';
 import { log } from '../core/logger';
 
@@ -32,6 +33,7 @@ export async function sendManagedCard(
   card: object,
   opts: { replyTo?: string; replyInThread?: boolean } = {},
 ): Promise<ManagedCardSendResult> {
+  card = redactCardPaths(card);
   const { cardId } = await channel.createCard(card);
   const sendOpts = opts.replyTo
     ? { replyTo: opts.replyTo, ...(opts.replyInThread ? { replyInThread: true } : {}) }
@@ -68,6 +70,7 @@ export async function updateManagedCard(
   if (!entry) {
     throw new Error(`no managed card registered for message ${messageId}`);
   }
+  card = redactCardPaths(card);
   entry.sequence += 1;
   try {
     if (entry.kind === 'card-id') {

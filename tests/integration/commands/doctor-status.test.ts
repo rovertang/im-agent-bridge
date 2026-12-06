@@ -110,7 +110,8 @@ describe('/status and /doctor diagnostics', () => {
 
     await expect(h.run('/status')).resolves.toBe(true);
     const status = JSON.stringify(lastContent(h.channel));
-    expect(status).toContain(jsonStringContent(h.tmp.workspace));
+    expect(status).toContain('…/workspace');
+    expect(status).not.toContain(jsonStringContent(h.tmp.workspace));
     expect(status).not.toContain('工作目录已选择');
   });
 

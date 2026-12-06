@@ -1,3 +1,4 @@
+import { redactLocalPaths } from '../core/path-privacy';
 import type { LarkChannel } from '@larksuite/channel';
 import type { AgentEvent } from '../agent/types';
 import { capabilityFor } from '../agent/capability';
@@ -173,7 +174,7 @@ export async function answerInMeeting(
   }
   if ((target === 'im' || target === 'both') && session.originChatId) {
     await deps.channel
-      .send(session.originChatId, { markdown: answer })
+      .send(session.originChatId, { markdown: redactLocalPaths(answer) })
       .catch((err) => log.warn('meeting', 'send-im-failed', { err: String(err) }));
   }
   return answer;
@@ -250,7 +251,7 @@ export async function summarizeEndedMeeting(deps: MeetingAgentDeps): Promise<voi
 
   const title = session.topic ?? session.meetingNo;
   await deps.channel
-    .send(target.to, { markdown: `**会议纪要 · ${title}**\n\n${answer}` })
+    .send(target.to, { markdown: redactLocalPaths(`**会议纪要 · ${title}**\n\n${answer}`) })
     .catch((err) => log.warn('meeting', 'summary-send-failed', { err: String(err) }));
   log.info('meeting', 'summary-sent', {
     meetingId: session.meetingId,

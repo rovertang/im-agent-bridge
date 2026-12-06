@@ -1,3 +1,4 @@
+import { displayLocalPath } from '../core/path-privacy';
 interface ButtonSpec {
   text: string;
   value: Record<string, unknown>;
@@ -35,7 +36,7 @@ export function workspacesCard(current: string | undefined, named: Record<string
   const entries = Object.entries(named);
   const elements: object[] = [];
 
-  elements.push(divMd(`当前 cwd：\`${escapeCode(current ?? '(未设置)')}\``));
+  elements.push(divMd(`当前 cwd：\`${escapeCode(current ? displayLocalPath(current) : '(未设置)')}\``));
 
   if (entries.length === 0) {
     elements.push(HR);
@@ -47,7 +48,7 @@ export function workspacesCard(current: string | undefined, named: Record<string
     elements.push(HR);
     entries.forEach(([name, path], i) => {
       const marker = path === current ? '  ← 当前' : '';
-      elements.push(divMd(`**${escapeMd(name)}** → \`${escapeCode(path)}\`${marker}`));
+      elements.push(divMd(`**${escapeMd(name)}** → \`${escapeCode(displayLocalPath(path))}\`${marker}`));
       elements.push(
         actions([
           { text: '切换到此处', value: { cmd: 'ws.use', name }, style: 'primary' },
@@ -94,7 +95,7 @@ export function statusCard(info: StatusInfo): object {
     info.chatMode === 'topic'
       ? `\`${escapeCode(info.scope)}\` _（话题独立 session）_`
       : `\`${escapeCode(info.scope)}\``;
-  const cwdLine = info.cwd ? `\`${escapeCode(info.cwd)}\`` : '(未设置)';
+  const cwdLine = info.cwd ? `\`${escapeCode(displayLocalPath(info.cwd))}\`` : '(未设置)';
   const queueLine = info.queue
     ? `${info.queue.active}/${info.queue.cap} active, ${info.queue.waiting} waiting`
     : 'unknown';
@@ -144,7 +145,7 @@ export interface ResumeEntry {
 
 export function resumeCard(cwd: string, entries: ResumeEntry[]): object {
   const elements: object[] = [];
-  elements.push(divMd(`当前 cwd：\`${escapeCode(cwd)}\``));
+  elements.push(divMd(`当前 cwd：\`${escapeCode(displayLocalPath(cwd))}\``));
 
   if (entries.length === 0) {
     elements.push(HR);

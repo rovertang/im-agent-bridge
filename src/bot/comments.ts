@@ -1,3 +1,4 @@
+import { redactLocalPaths } from '../core/path-privacy';
 import { randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
@@ -782,7 +783,7 @@ async function postCommentReply(
   // comments return (no thread, only a flat list), falls back to posting a
   // fresh top-level comment. When we already know it's whole-document, skip
   // the doomed probe with `topLevel`.
-  await channel.comments.reply(target, evt.commentId, text, { topLevel: opts.isWhole });
+  await channel.comments.reply(target, evt.commentId, redactLocalPaths(text), { topLevel: opts.isWhole });
 }
 
 function preview(text: string): string {

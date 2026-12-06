@@ -1,3 +1,4 @@
+import { redactLocalPaths } from '../core/path-privacy';
 import { log } from '../core/logger';
 
 /**
@@ -121,6 +122,7 @@ export async function joinMeeting(
   opts: { meetingNo: string; password?: string },
 ): Promise<JoinedMeeting> {
   const meetingNo = opts.meetingNo.trim();
+  const { password } = opts;
   if (!isMeetingNo(meetingNo)) {
     throw new Error(`会议号必须是 9 位数字：${opts.meetingNo}`);
   }
@@ -131,7 +133,7 @@ export async function joinMeeting(
       join_type: 1,
       join_identify: {
         meeting_no: meetingNo,
-        ...(opts.password ? { password: opts.password } : {}),
+        ...(password ? { password } : {}),
       },
     },
   });
@@ -156,7 +158,7 @@ export async function sendMeetingText(
   await call(client, {
     method: 'POST',
     url: `${BASE}/message`,
-    data: { meeting_id: meetingId, msg_type: 'text', content: text },
+    data: { meeting_id: meetingId, msg_type: 'text', content: redactLocalPaths(text) },
   });
 }
 

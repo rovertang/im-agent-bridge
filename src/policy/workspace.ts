@@ -1,3 +1,4 @@
+import { displayLocalPath } from '../core/path-privacy';
 import { realpath, stat } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, resolve } from 'node:path';
@@ -35,12 +36,12 @@ export async function resolveWorkingDirectory(
   try {
     resolved = await realpath(trimmed);
   } catch {
-    return reject('path-inaccessible', requestedCwd, `工作目录不存在或不可访问：${requestedCwd}`);
+    return reject('path-inaccessible', requestedCwd, `工作目录不存在或不可访问：${displayLocalPath(requestedCwd)}`);
   }
 
   const info = await stat(resolved).catch(() => undefined);
   if (!info?.isDirectory()) {
-    return reject('not-directory', requestedCwd, `路径不是目录：${resolved}`);
+    return reject('not-directory', requestedCwd, `路径不是目录：${displayLocalPath(resolved)}`);
   }
 
   const tempRealpath = await realpath(tmpdir()).catch(() => resolve(tmpdir()));

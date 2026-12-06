@@ -1,3 +1,4 @@
+import { redactLocalPaths, redactCardPaths } from '../core/path-privacy';
 /**
  * Lark/Feishu implementation of {@link ChannelPort}.
  *
@@ -117,7 +118,7 @@ class LarkChannelPortImpl implements LarkChannelPort {
         conversationId,
         {
           card: {
-            initial: request.initialCard,
+            initial: redactCardPaths(request.initialCard),
             producer: async (ctrl) => {
               await request.produce(makeCardController(ctrl));
             },
@@ -175,7 +176,7 @@ function makeCardController(ctrl: {
   return {
     messageId: ctrl.messageId,
     async updateCard(card: object): Promise<void> {
-      await ctrl.update(card);
+      await ctrl.update(redactCardPaths(card));
     },
     async setMarkdown(): Promise<void> {
       throw new ChannelUnsupportedError('lark', 'setMarkdown on a card stream');
@@ -190,7 +191,7 @@ function makeMarkdownController(ctrl: MarkdownStreamController): ChannelStreamCo
       throw new ChannelUnsupportedError('lark', 'updateCard on a markdown stream');
     },
     async setMarkdown(markdown: string): Promise<void> {
-      await ctrl.setContent(markdown);
+      await ctrl.setContent(redactLocalPaths(markdown));
     },
   };
 }
@@ -198,11 +199,11 @@ function makeMarkdownController(ctrl: MarkdownStreamController): ChannelStreamCo
 function toSendInput(payload: ChannelPayload): SendInput {
   switch (payload.kind) {
     case 'text':
-      return { text: payload.text };
+      return { text: redactLocalPaths(payload.text) };
     case 'markdown':
-      return { markdown: payload.markdown };
+      return { markdown: redactLocalPaths(payload.markdown) };
     case 'card':
-      return { card: payload.card };
+      return { card: redactCardPaths(payload.card) };
     case 'cardId':
       return { cardId: payload.cardId };
     case 'image':

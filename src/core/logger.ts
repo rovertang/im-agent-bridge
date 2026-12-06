@@ -1,3 +1,4 @@
+import { redactLocalPaths } from './path-privacy';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createWriteStream, mkdirSync, type WriteStream } from 'node:fs';
 import { open, readdir, rm, stat } from 'node:fs/promises';
@@ -571,7 +572,7 @@ export function sanitizeLogsForDoctor(logs: string): string {
     (_, key: string) => `"${key}":"[REDACTED]"`,
   );
   out = redactJsonCredentialText(out);
-  // URL-style tokens in error messages: `?access_token=t-xxx`.
+  // URL-style token query parameters in error messages.
   out = out.replace(
     /\b(access_token|tenant_access_token|app_access_token)=[A-Za-z0-9._\-+/=]+/g,
     '$1=[REDACTED]',
@@ -598,12 +599,7 @@ export function redactDiagnosticText(text: string): string {
     /\b(access_token|tenant_access_token|app_access_token|app_secret|appSecret|secret|token|doc_token|file_token|authorization)=([^&\s"',}]+)/gi,
     '$1=[REDACTED]',
   );
-  out = out.replace(
-    /(^|[\s"'=])((?:\/(?:Users|home|tmp|var|private|Volumes|opt|workspace|workspaces|mnt|app|srv|root|data)\/[^\s"',)]+))/g,
-    '$1[REDACTED_PATH]',
-  );
-  out = out.replace(/(^|[\s"'=])(~\/[^\s"',)]+)/g, '$1[REDACTED_PATH]');
-  out = out.replace(/[A-Za-z]:\\[^\s"',)]+/g, '[REDACTED_PATH]');
+  out = redactLocalPaths(out, '[REDACTED_PATH]');
   return out;
 }
 
