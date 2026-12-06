@@ -1,0 +1,28 @@
+[project]
+name = "wxlink"
+version = "0.1.0"
+description = "Save WeChat links as Obsidian Markdown notes"
+requires-python = ">=3.12"
+dependencies = [
+  "httpx[socks]>=0.29",
+  "trafilatura>=2.4",
+  "beautifulsoup4>=4.13",
+  "lxml>=5.0",
+  "PyYAML>=6.0",
+  "pypdf>=5.0",
+  "markdownify>=0.13",
+  "readability-lxml>=0.8",
+  "charset-normalizer>=3.0",
+  "PySocks>=1.7",
+  "socksio>=1.0",
+]
+
+[project.scripts]
+wxlink = "wxlink.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]

@@ -1,0 +1,27 @@
+{
+  "id": "capture",
+  "name": "Capture",
+  "version": "1.1.1",
+  "protocolVersion": 1,
+  "contribution": "message-handler",
+  "executable": "./.venv/bin/python",
+  "args": [
+    "-m",
+    "wxlink.capture"
+  ],
+  "dependencies": [
+    "Python 3.12+",
+    "pyproject.toml"
+  ],
+  "config": {
+    "textDir": "Directory for message Markdown",
+    "clipsDir": "Directory for URL clips",
+    "mediaDir": "Directory for original files in flat layout",
+    "index": "SQLite URL index",
+    "organization": "daily or individual",
+    "timezone": "IANA timezone",
+    "timeout": "HTTP timeout in seconds",
+    "summary": "Enable independently configured AI summary; default false",
+    "layout": "flat (legacy) or bundle (daily memos and dated clip folders)"
+  }
+}
