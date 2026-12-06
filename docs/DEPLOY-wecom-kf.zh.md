@@ -3,7 +3,7 @@
 > 面向「拿到发布包 → 在另一台服务器部署」或「用 Codex 比对新旧代码并升级版本」的执行者。
 > 本文自包含，不依赖仓库里其他文档。所有示例里的 corpId / open_kfid / Token / Secret 均为占位符。
 
-- **程序版本**：`0.8.0`
+- **程序版本**：`0.9.0`
 - **新增内容**：微信客服（`wecom-kf`）渠道 —— 第三条通路，与 `lark`、`weixin` 并列
 - **密钥策略**：发布包**不含任何凭证**。渠道配置文件 `config.json` 由你单独上传（见 §4）
 
@@ -52,7 +52,7 @@
 cd im-agent-bridge
 pnpm install --frozen-lockfile     # 安装运行依赖；prepare 钩子会自动执行一次 pnpm build
 npm link                           # 可选：把 lark-channel-bridge 装到 PATH
-lark-channel-bridge --version      # 应输出 0.8.0
+lark-channel-bridge --version      # 应输出 0.9.0
 ```
 
 > 不想在目标机重新构建（例如没有 devDependencies 的网络条件）时：
@@ -184,7 +184,7 @@ lark-channel-bridge start --profile kf           # 确认无误后安装为后�
 
 ### 6.3 验收清单（逐条勾）
 
-- [ ] `lark-channel-bridge --version` → `0.8.0`
+- [ ] `lark-channel-bridge --version` → `0.9.0`
 - [ ] `kf check --profile kf` → `✓ 微信客服 API 凭证有效`
 - [ ] `ss -ltn | grep 8787` → 有监听
 - [ ] 公网 `curl -s https://<新域名>/wecom-kf/callback` 不再 502（返回 403/400 也说明已打到 bridge）
@@ -242,7 +242,7 @@ lark-channel-bridge restart --profile <profile>
 | 行为 | 单次运行出站上限按**线上消息条数**（2048 字节/条）计为 4 条，超长会截断并提示 |
 | 提示文案 | 非飞书渠道走 supervisor 时的报错改为「非飞书渠道（微信渠道 / 微信客服）…」 |
 | `.gitignore` | 新增忽略 `.lark-channel/`、`**/wecom-kf/config.json`、`secrets.enc` 等本地状态 |
-| `package.json` | 版本 `0.7.1` → `0.8.0` |
+| `package.json` | 版本 `0.7.1` → `0.9.0` |
 
 **升级不需要动的东西**：既有 profile 的根配置、`sessions.json`、workspaces、lark-cli 目录、
 已有微信 iLink 凭证，都不需要迁移。

@@ -1,7 +1,7 @@
 # lark-channel-bridge（DSH fork）使用文档
 
 > 面向本仓库的维护者和日常使用者：既讲清两条通路（飞书 / 微信 iLink）的架构，也能照着完成绑定与日常使用。
-> 命令名、配置键、路径与默认值取自当前代码（`package.json` 版本 `0.7.1`）；若有出入，以代码为准。
+> 命令名、配置键、路径与默认值取自当前代码（`package.json` 版本 `0.9.0`）；若有出入，以代码为准。
 > 上游功能的完整说明见 [`README.zh.md`](./README.zh.md)；提交规范见
 > [`docs/GIT_COMMIT_RULES.md`](./docs/GIT_COMMIT_RULES.md)。文中 token / 账号 / userId / base URL 一律为占位符。
 
@@ -654,7 +654,7 @@ CLI 子命令（`kf`）：
 ```json
 {
   "weixin": {
-    "accounts": [{ "id": "your-bot-id@im.bot" }],
+    "accounts": [{ "id": "your-bot-id" }],
     "ownerId": "owner-ilink-user-id",
     "allowedUsers": ["friend-ilink-user-id"]
   }
