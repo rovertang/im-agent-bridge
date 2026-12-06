@@ -13,6 +13,8 @@
 
 [English README](./README.md) · [完整使用手册](./USAGE.zh.md) · [上游原版 README](./README.upstream.zh.md)
 
+2026-12-06 已核对[上游基准 `5898681`](https://github.com/zarazhangrui/lark-coding-agent-bridge/commit/589868119ce9a0a860aaf4936b5f9bac14e72681)，本仓库对应提交 `f13a262` 的 Git 文件树与其完全一致，后续扩展建立在该基准之上。
+
 ## 本 fork 增加了什么
 
 - **DeepSeek Harness 后端。** `dsh` 与 `claude`、`codex` 并列：用 DSH 自己的 session id 续接会话，

@@ -14,6 +14,8 @@ Maintained by **Rover Tang (罗孚传说)** · <https://rovertang.com>
 
 [中文 README](./README.zh.md) · [Full usage guide](./USAGE.zh.md) · [Upstream README](./README.upstream.md)
 
+Upstream baseline verified on 2026-12-06 against [`5898681`](https://github.com/zarazhangrui/lark-coding-agent-bridge/commit/589868119ce9a0a860aaf4936b5f9bac14e72681). The corresponding fork commit `f13a262` has the identical Git tree. Subsequent fork commits build on that baseline.
+
 ## What this fork adds
 
 - **DeepSeek Harness backend.** `dsh` joins `claude` and `codex`: session continuity through DSH
