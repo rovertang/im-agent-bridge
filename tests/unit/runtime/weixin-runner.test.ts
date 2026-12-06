@@ -144,13 +144,14 @@ interface AgentScript {
 }
 
 class ScriptedAgent implements AgentAdapter {
-  readonly id = 'dsh';
+  readonly id: 'dsh' | 'codex';
   readonly displayName = 'Scripted DSH';
   readonly runs: AgentRunOptions[] = [];
   readonly stops: number[] = [];
   private readonly scripts: AgentScript[];
 
-  constructor(scripts: AgentScript[] = []) {
+  constructor(scripts: AgentScript[] = [], id: 'dsh' | 'codex' = 'dsh') {
+    this.id = id;
     this.scripts = [...scripts];
   }
 
@@ -194,6 +195,7 @@ interface Harness {
 
 async function makeHarness(options: {
   scripts?: AgentScript[];
+  agentKind?: 'dsh' | 'codex';
   ownerId?: string;
   allowedUsers?: string[];
   progressDelaysMs?: readonly number[];
@@ -207,14 +209,14 @@ async function makeHarness(options: {
   await mkdir(appPaths.profileDir, { recursive: true });
 
   const profileConfig = createDefaultProfileConfig({
-    agentKind: 'dsh',
+    agentKind: options.agentKind ?? 'dsh',
     channel: { kind: 'weixin' },
     weixin: {
       accounts: [{ id: ACCOUNT.id }],
       ownerId: options.ownerId ?? 'owner-1',
       ...(options.allowedUsers ? { allowedUsers: options.allowedUsers } : {}),
     },
-    dsh: { binaryPath: '/bin/echo' },
+    ...(options.agentKind === 'codex' ? { codex: { binaryPath: '/bin/echo' } } : { dsh: { binaryPath: '/bin/echo' } }),
   });
   profileConfig.workspaces.default = await realpath(workspace);
 
@@ -225,7 +227,7 @@ async function makeHarness(options: {
     profile: 'wx',
   };
   const port = new FakePort();
-  const agent = new ScriptedAgent(options.scripts);
+  const agent = new ScriptedAgent(options.scripts, options.agentKind);
   const runner = createWeixinRunner({
     runtime,
     account: ACCOUNT,
@@ -411,6 +413,28 @@ describe('weixin runner plain-text runs', () => {
 
     expect(agent.runs).toHaveLength(2);
     expect(agent.runs[1]?.sessionId).toBe('sess-9');
+  });
+
+  it('resumes a Codex thread and starts a fresh thread after /new', async () => {
+    const { runner, agent, appPaths } = await makeHarness({
+      agentKind: 'codex',
+      scripts: [
+        { events: [{ type: 'system', threadId: 'thread-1' }, doneEvent] },
+        { events: [{ type: 'system', threadId: 'thread-1' }, doneEvent] },
+        { events: [{ type: 'system', threadId: 'thread-2' }, doneEvent] },
+      ],
+    });
+    await runner.handleInbound(inbound('owner-1', 'first'));
+    await runner.whenIdle();
+    await runner.handleInbound(inbound('owner-1', 'second'));
+    await runner.whenIdle();
+    expect(agent.runs[1]?.threadId).toBe('thread-1');
+    await runner.handleInbound(inbound('owner-1', '/new'));
+    await runner.handleInbound(inbound('owner-1', 'third'));
+    await runner.whenIdle();
+    expect(agent.runs[2]?.threadId).toBeUndefined();
+    const catalog = JSON.parse(await readFile(appPaths.sessionsFile + '.catalog.json', 'utf8'));
+    expect(catalog[0]?.threadId).toBe('thread-2');
   });
 
   it('reports an empty run without dropping the typing lifecycle', async () => {

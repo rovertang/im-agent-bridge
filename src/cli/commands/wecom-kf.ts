@@ -52,6 +52,7 @@ export interface KfConfigOptions extends KfCommandOptions {
   callbackToken?: string;
   encodingAesKey?: string;
   ownerId?: string;
+  accessMode?: string;
   allowUser?: string[];
   /** Opt-in: bind the first sender as owner (absent = keep the config value). */
   bindFirstUser?: boolean;
@@ -100,6 +101,11 @@ function parseMode(value: string | undefined): WecomKfReceiveMode | undefined {
   if (value === undefined) return undefined;
   if (value === 'callback' || value === 'poll' || value === 'both') return value;
   throw new Error(`receive.mode 只能是 callback / poll / both: ${value}`);
+}
+
+function parseAccessMode(value: string | undefined): WecomKfChannelConfig['accessMode'] {
+  if (value === undefined || value === 'restricted' || value === 'public') return value;
+  throw new Error('accessMode 只能是 restricted / public');
 }
 
 /** Mask a secret for terminal output: keep only its length. */
@@ -162,6 +168,7 @@ export async function runKfConfig(opts: KfConfigOptions = {}): Promise<void> {
     ...(opts.secret !== undefined ? { secret: opts.secret } : {}),
     ...(opts.baseUrl !== undefined ? { baseUrl: opts.baseUrl } : {}),
     ...(opts.ownerId !== undefined ? { ownerId: opts.ownerId } : {}),
+    ...(opts.accessMode !== undefined ? { accessMode: parseAccessMode(opts.accessMode) } : {}),
     ...(opts.allowUser !== undefined
       ? { allowedUsers: opts.allowUser.map((entry) => entry.trim()).filter(Boolean) }
       : {}),
@@ -213,8 +220,10 @@ export async function runKfConfig(opts: KfConfigOptions = {}): Promise<void> {
   console.log(`  secret:   ${maskSecret(patch.secret)}`);
   console.log('');
   console.log('【访问控制】');
-  if (patch.ownerId) {
-    console.log(`  ownerId: ${patch.ownerId}（只有该用户可用）`);
+  if (patch.accessMode === 'public') {
+    console.log('  public：允许所有微信用户直接聊天，无需配对或逐人授权；执行权限仍由 profile 控制。');
+  } else if (patch.ownerId) {
+    console.log(`  ownerId: ${patch.ownerId}（owner 和白名单用户可用）`);
   } else if (patch.allowedUsers.length > 0) {
     console.log(`  白名单: ${patch.allowedUsers.length} 个 external_userid`);
   } else if (patch.bindFirstUserAsOwner) {

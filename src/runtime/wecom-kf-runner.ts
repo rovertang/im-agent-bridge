@@ -12,6 +12,7 @@
  *    the only "proactive" message KF allows, so the runner sends the welcome
  *    before touching anything else.
  *  - There is no typing indicator, no context token and no quote support.
+ *    A bilingual receipt is sent after the first message or >24 h of silence.
  *  - WeCom allows at most 5 outbound messages per user interaction (48 h), so
  *    progress messages default to OFF and one run may emit at most
  *    {@link WECOM_KF_MAX_RUN_OUTBOUND_MESSAGES} messages.
@@ -23,6 +24,7 @@ import type { AgentAdapter } from '../agent/types';
 import { ActiveRuns } from '../bot/active-runs';
 import { ProcessPool } from '../bot/process-pool';
 import { recordRunSessionEvent, startRunFlow } from '../bot/run-flow';
+import { WecomKfActivityStore } from '../channel/wecom-kf/activity-store';
 import type { WecomKfAccount } from '../channel/wecom-kf/credentials';
 import {
   WECOM_KF_MAX_TEXT_BYTES,
@@ -110,6 +112,9 @@ export const WECOM_KF_TEXT_ONLY_HINT =
 export const WECOM_KF_DEFAULT_WELCOME =
   '你好，我是 AI 助手，直接发送消息即可对话（发送 /help 查看命令）。';
 
+export const WECOM_KF_RECEIVED_ACK =
+  '收到，正在为你准备回复，请稍等……\nMessage received. I’m preparing a reply. Please wait…';
+
 /**
  * Progress messages are OFF by default: WeCom allows max 5 outbound messages
  * per user interaction, so even two "still running" lines would eat half of it.
@@ -128,6 +133,7 @@ export const WECOM_KF_MAX_SESSION_TURNS = 50;
  * not sends: 4 chunks are left for the run and 1 of WeCom's 5 is kept as
  * headroom for a following welcome/command/next reply.
  *
+ * Receipt acknowledgements share this budget with progress and final replies.
  * The guarantee is scoped to one run: the event-driven welcome message and the
  * inline command replies (`/help`, `/status`, ...) are *not* charged against a
  * run's budget.
@@ -298,10 +304,13 @@ class WecomKfRunnerImpl implements WecomKfRunner {
   private readonly accessFor: ((externalUserId: string) => AccessDecision | undefined) | undefined;
   private readonly welcomeText: string;
   private readonly openKfId: string;
+  private readonly activity: WecomKfActivityStore;
 
   private storesPromise: Promise<Stores> | undefined;
   private current: RunExecution | undefined;
+  private currentPeer: string | undefined;
   private tail: Promise<void> = Promise.resolve();
+  private inboundTail: Promise<void> = Promise.resolve();
   private stopped = false;
   /** In-memory round counts, only used by `/status`. */
   private readonly turns = new Map<string, number>();
@@ -316,6 +325,7 @@ class WecomKfRunnerImpl implements WecomKfRunner {
     this.accessFor = deps.accessFor;
     this.welcomeText = deps.welcomeText ?? WECOM_KF_DEFAULT_WELCOME;
     this.openKfId = deps.account.openKfId;
+    this.activity = new WecomKfActivityStore(this.runtime.appPaths.profileDir, this.openKfId);
     this.capability = capabilityFor(deps.runtime.profileConfig);
     this.agent =
       deps.createAgent?.() ??
@@ -333,7 +343,13 @@ class WecomKfRunnerImpl implements WecomKfRunner {
     });
   }
 
-  async handleInbound(msg: WecomKfInboundMessage): Promise<void> {
+  handleInbound(msg: WecomKfInboundMessage): Promise<void> {
+    const task = this.inboundTail.then(() => this.acceptInbound(msg));
+    this.inboundTail = task.catch(() => undefined);
+    return task;
+  }
+
+  private async acceptInbound(msg: WecomKfInboundMessage): Promise<void> {
     if (this.stopped) return;
 
     // Events come first: `enter_session` is the only proactive message KF
@@ -355,6 +371,7 @@ class WecomKfRunnerImpl implements WecomKfRunner {
       return;
     }
 
+    const idle = await this.recordActivity(peer);
     if (msg.msgType !== 'text') {
       await this.send(peer, WECOM_KF_TEXT_ONLY_HINT);
       return;
@@ -369,11 +386,14 @@ class WecomKfRunnerImpl implements WecomKfRunner {
       return;
     }
 
+    // Send before queuing: another customer's slow run must not delay feedback.
+    if (idle) await this.send(peer, WECOM_KF_RECEIVED_ACK);
     this.turns.set(peer, (this.turns.get(peer) ?? 0) + 1);
-    this.scheduleRun(peer, text, access);
+    this.scheduleRun(peer, text, access, idle);
   }
 
   async whenIdle(): Promise<void> {
+    await this.inboundTail;
     // Loop until the tail stops moving: tasks enqueued while we were awaiting
     // the previous tail must also settle before the queue counts as idle.
     for (;;) {
@@ -386,6 +406,7 @@ class WecomKfRunnerImpl implements WecomKfRunner {
   async stop(): Promise<void> {
     if (this.stopped) return;
     this.stopped = true;
+    await this.inboundTail;
     const current = this.current;
     if (current) {
       await current.stop().catch((err) => {
@@ -394,6 +415,7 @@ class WecomKfRunnerImpl implements WecomKfRunner {
     }
     // Queued tasks observe `stopped` and return immediately, so this settles fast.
     await this.tail.catch(() => undefined);
+    await this.activity.flush();
     if (this.storesPromise) {
       const stores = await this.storesPromise.catch(() => undefined);
       if (stores) {
@@ -459,7 +481,7 @@ class WecomKfRunnerImpl implements WecomKfRunner {
 
   private async stopCurrentRun(peer: string): Promise<void> {
     const current = this.current;
-    if (!current) {
+    if (!current || this.currentPeer !== peer) {
       await this.send(peer, '当前没有正在运行的任务。');
       return;
     }
@@ -481,7 +503,7 @@ class WecomKfRunnerImpl implements WecomKfRunner {
       `- model: ${model}`,
       `- cwd: ${cwd}`,
       `- 会话: ${session?.sessionId ? '有' : '无'}`,
-      `- 运行中: ${this.current ? '是' : '否'}`,
+      `- 运行中: ${this.current && this.currentPeer === peer ? '是' : '否'}`,
       `- 轮次: ${this.turns.get(peer) ?? 0}/${this.maxSessionTurns}`,
       `- 运行时长: ${formatDuration(this.now() - this.startedAt)}`,
     ];
@@ -495,10 +517,15 @@ class WecomKfRunnerImpl implements WecomKfRunner {
    * settles first (serial runs), and every rejection is observed here so a
    * failed run can never surface as an unhandled rejection.
    */
-  private scheduleRun(peer: string, prompt: string, access: AccessDecision): void {
+  private scheduleRun(
+    peer: string,
+    prompt: string,
+    access: AccessDecision,
+    acknowledged: boolean,
+  ): void {
     const task = async (): Promise<void> => {
       if (this.stopped) return;
-      await this.runPrompt(peer, prompt, access);
+      await this.runPrompt(peer, prompt, access, acknowledged);
     };
     const next = this.tail.then(task, task);
     next.catch((err: unknown) => {
@@ -511,11 +538,13 @@ class WecomKfRunnerImpl implements WecomKfRunner {
     peer: string,
     prompt: string,
     access: AccessDecision,
+    acknowledged: boolean,
   ): Promise<void> {
     const { sessions, workspaces } = await this.ensureStores();
     const scopeId = wecomKfDmScope(this.openKfId, peer);
     const startedAt = this.now();
     const budget = new RunOutboundBudget();
+    if (acknowledged) budget.takeUpTo(1);
     const toolNames = new Map<string, number>();
     const progressTimers: NodeJS.Timeout[] = [];
     let execution: RunExecution | undefined;
@@ -545,6 +574,7 @@ class WecomKfRunnerImpl implements WecomKfRunner {
       }
       execution = result.execution;
       this.current = execution;
+      this.currentPeer = peer;
       progressTimers.push(...this.startProgress(peer, startedAt, budget));
       const collected = await this.collect(execution, result.policy, sessions, scopeId, toolNames);
       // Stop the progress timers before the final reply: otherwise a timer that
@@ -571,7 +601,10 @@ class WecomKfRunnerImpl implements WecomKfRunner {
       await this.sendRunText(peer, `⚠️ 运行失败：${errorMessage(err)}`, budget);
     } finally {
       for (const timer of progressTimers) clearTimeout(timer);
-      if (this.current === execution) this.current = undefined;
+      if (this.current === execution) {
+        this.current = undefined;
+        this.currentPeer = undefined;
+      }
     }
   }
 
@@ -667,8 +700,18 @@ class WecomKfRunnerImpl implements WecomKfRunner {
     if (this.stopped) return;
     try {
       await this.port.send(peer, { kind: 'text', text });
+      await this.recordActivity(peer);
     } catch (err) {
       log.fail('wecom-kf', err, { step: 'send', profile: this.runtime.profile });
+    }
+  }
+
+  private async recordActivity(peer: string): Promise<boolean> {
+    try {
+      return await this.activity.touch(peer, this.now());
+    } catch (err) {
+      log.fail('wecom-kf', err, { step: 'activity-state', profile: this.runtime.profile });
+      return false;
     }
   }
 

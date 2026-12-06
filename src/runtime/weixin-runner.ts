@@ -27,6 +27,7 @@ import { log } from '../core/logger';
 import type { AccessDecision } from '../policy/access';
 import type { RunPolicyAllow } from '../policy/run-policy';
 import { writeFileAtomic } from '../platform/atomic-write';
+import { SessionCatalog } from '../session/catalog';
 import { SessionStore } from '../session/store';
 import { WorkspaceStore } from '../workspace/store';
 import { createRuntimeAgent } from './agent-runtime';
@@ -66,6 +67,7 @@ export interface WeixinRunner {
 
 interface Stores {
   sessions: SessionStore;
+  sessionCatalog: SessionCatalog;
   workspaces: WorkspaceStore;
 }
 
@@ -82,10 +84,10 @@ const COMMAND_HELP = [
   '/stop           停止当前运行',
   '/status         查看当前状态',
   '/help           查看本帮助',
-  '直接发送文字即可与 DSH 对话。',
+  '直接发送文字即可与 Agent 对话。',
 ].join('\n');
 
-const USAGE_HINT = '未知命令。发送 /help 查看可用命令；直接输入文字可与 DSH 对话。';
+const USAGE_HINT = '未知命令。发送 /help 查看可用命令；直接输入文字可与 Agent 对话。';
 
 const TEXT_ONLY_HINT = '目前只支持文本消息，图片/文件将在后续版本支持。';
 
@@ -382,7 +384,7 @@ class WeixinRunnerImpl implements WeixinRunner {
     if (this.storesPromise) {
       const stores = await this.storesPromise.catch(() => undefined);
       if (stores) {
-        await Promise.allSettled([stores.sessions.flush(), stores.workspaces.flush()]);
+        await Promise.allSettled([stores.sessions.flush(), stores.sessionCatalog.flush(), stores.workspaces.flush()]);
       }
     }
     await Promise.allSettled([this.quotes.flush(), this.turns.flush()]);
@@ -428,16 +430,20 @@ class WeixinRunnerImpl implements WeixinRunner {
   }
 
   private async resetSession(msg: WeixinInboundMessage): Promise<void> {
-    const { sessions } = await this.ensureStores();
+    const { sessions, sessionCatalog } = await this.ensureStores();
     const scopeId = weixinDmScope(msg.peer);
     sessions.clear(scopeId);
+    for (const entry of sessionCatalog.entries()) {
+      if (entry.scopeId === scopeId) sessionCatalog.archiveActive(entry);
+    }
+    await Promise.all([sessions.flush(), sessionCatalog.flush()]);
     // A new DSH session also starts a fresh server-side conversation budget.
     await this.ensureTurns();
     this.turns.reset(msg.peer);
     this.longTurnNoticeSent.delete(msg.peer);
     await this.send(
       msg.peer,
-      '已开始新会话，下一条消息会新建 DSH session（会话轮次计数已重置）。',
+      '已开始新会话，下一条消息会新建 Agent 会话（会话轮次计数已重置）。',
       msg.contextToken,
     );
   }
@@ -455,11 +461,13 @@ class WeixinRunnerImpl implements WeixinRunner {
   }
 
   private async sendStatus(msg: WeixinInboundMessage): Promise<void> {
-    const { sessions } = await this.ensureStores();
+    const { sessions, sessionCatalog } = await this.ensureStores();
     await this.ensureTurns();
     const profileConfig = this.runtime.profileConfig;
     const scopeId = weixinDmScope(msg.peer);
     const session = sessions.getRaw(scopeId);
+    const thread = sessionCatalog.entries().find((entry) =>
+      entry.scopeId === scopeId && entry.agentId === profileConfig.agentKind && entry.status === 'active');
     const model = profileConfig.preferences.model ?? '默认（未指定）';
     const cwd = profileConfig.workspaces.default ?? '（未设置）';
     const lines = [
@@ -467,7 +475,7 @@ class WeixinRunnerImpl implements WeixinRunner {
       `- agent: ${profileConfig.agentKind}`,
       `- model: ${model}`,
       `- cwd: ${cwd}`,
-      `- 会话: ${session?.sessionId ? '有' : '无'}`,
+      `- 会话: ${(session?.sessionId || thread?.threadId) ? '有' : '无'}`,
       `- 运行中: ${this.current ? '是' : '否'}`,
       `- 轮次: ${this.turns.get(msg.peer)}/${this.maxSessionTurns}`,
       `- 运行时长: ${formatDuration(this.now() - this.startedAt)}`,
@@ -516,7 +524,7 @@ class WeixinRunnerImpl implements WeixinRunner {
     access: AccessDecision,
     turn: number,
   ): Promise<void> {
-    const { sessions, workspaces } = await this.ensureStores();
+    const { sessions, sessionCatalog, workspaces } = await this.ensureStores();
     const scopeId = weixinDmScope(msg.peer);
     let typing: TypingHandle | undefined = await this.startTyping(msg.peer);
     const startedAt = this.now();
@@ -534,6 +542,7 @@ class WeixinRunnerImpl implements WeixinRunner {
         capability: this.capability,
         profileConfig: this.runtime.profileConfig,
         sessions,
+        sessionCatalog,
         workspaces,
         executor: this.executor,
         now: this.now(),
@@ -551,7 +560,8 @@ class WeixinRunnerImpl implements WeixinRunner {
       execution = result.execution;
       this.current = execution;
       progressTimers.push(...this.startProgress(msg, startedAt, toolNames, budget));
-      const collected = await this.collect(execution, result.policy, sessions, scopeId, toolNames);
+      const collected = await this.collect(execution, result.policy, sessions, sessionCatalog, scopeId, toolNames);
+      await Promise.all([sessions.flush(), sessionCatalog.flush()]);
       // Stop the progress timers before the final reply: otherwise a timer that
       // fires while the answer is being sent appends "still running" after it.
       for (const timer of progressTimers) clearTimeout(timer);
@@ -641,6 +651,7 @@ class WeixinRunnerImpl implements WeixinRunner {
     execution: RunExecution,
     policy: RunPolicyAllow,
     sessions: SessionStore,
+    sessionCatalog: SessionCatalog,
     scopeId: string,
     toolNames: Map<string, number>,
   ): Promise<CollectedRun> {
@@ -653,6 +664,7 @@ class WeixinRunnerImpl implements WeixinRunner {
           recordRunSessionEvent({
             scopeId,
             sessions,
+            sessionCatalog,
             capability: this.capability,
             policy,
             event,
@@ -722,9 +734,10 @@ class WeixinRunnerImpl implements WeixinRunner {
   private ensureStores(): Promise<Stores> {
     this.storesPromise ??= (async (): Promise<Stores> => {
       const sessions = new SessionStore(this.runtime.appPaths.sessionsFile);
+      const sessionCatalog = new SessionCatalog(`${this.runtime.appPaths.sessionsFile}.catalog.json`);
       const workspaces = new WorkspaceStore(this.runtime.appPaths.workspacesFile);
-      await Promise.all([sessions.load(), workspaces.load()]);
-      return { sessions, workspaces };
+      await Promise.all([sessions.load(), sessionCatalog.load(), workspaces.load()]);
+      return { sessions, sessionCatalog, workspaces };
     })();
     return this.storesPromise;
   }

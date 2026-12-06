@@ -34,6 +34,7 @@ describe('wecom-kf channel config', () => {
     expect(template.bindFirstUserAsOwner).toBe(false);
     expect(template.ownerId).toBeUndefined();
     expect(template.allowedUsers).toEqual([]);
+    expect(template.accessMode).toBe('restricted');
 
     // The parser must not enable the bootstrap implicitly either: only an
     // explicit `true` opts in.
@@ -44,6 +45,22 @@ describe('wecom-kf channel config', () => {
     expect(
       normalizeWecomKfChannelConfig({ bindFirstUserAsOwner: true }).bindFirstUserAsOwner,
     ).toBe(true);
+  });
+
+  it('requires an explicit public mode and persists it across configuration updates', async () => {
+    for (const accessMode of [undefined, true, '*', 'PUBLIC', 'unknown']) {
+      expect(normalizeWecomKfChannelConfig({ accessMode }).accessMode).toBe('restricted');
+    }
+    const dir = await makeProfileDir();
+    const config = normalizeWecomKfChannelConfig({ accessMode: 'public', ownerId: 'wm-owner' });
+    await saveWecomKfChannelConfig(dir, config);
+    const loaded = await loadWecomKfChannelConfig(dir);
+    expect(loaded?.accessMode).toBe('public');
+    expect(loaded?.ownerId).toBe('wm-owner');
+    await saveWecomKfChannelConfig(dir, { ...loaded!, showProgress: true });
+    expect((await loadWecomKfChannelConfig(dir))?.accessMode).toBe('public');
+    await saveWecomKfChannelConfig(dir, { ...loaded!, accessMode: 'restricted' });
+    expect((await loadWecomKfChannelConfig(dir))?.accessMode).toBe('restricted');
   });
 
   it('keeps receive defaults and normalises operator-supplied values', () => {

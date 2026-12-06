@@ -32,6 +32,36 @@ afterEach(async () => {
 });
 
 describe('wecom-kf access policy', () => {
+  it('allows public customers without making them owners, including after restart', async () => {
+    const dir = await makeProfileDir();
+    const publicConfig = config({ accessMode: 'public', bindFirstUserAsOwner: true });
+    const policy = new WecomKfAccessPolicy(dir, publicConfig);
+    await policy.load();
+    expect(await policy.ensureAccess(STRANGER)).toEqual({ ok: true, reason: 'allowed-public' });
+    expect(policy.decide('wm-second-1')).toEqual({ ok: true, reason: 'allowed-public' });
+    expect(policy.decide('   ')).toBeUndefined();
+    expect(await policy.bindFirstUserIfEligible(STRANGER)).toBe(false);
+    expect(policy.ownerId).toBeUndefined();
+    await policy.flush();
+    await expect(readFile(wecomKfOwnerPath(dir), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+
+    const restarted = new WecomKfAccessPolicy(dir, publicConfig);
+    await restarted.load();
+    expect(restarted.decide(STRANGER)?.ok).toBe(true);
+    const restricted = new WecomKfAccessPolicy(dir, config());
+    await restricted.load();
+    expect(restricted.decide(STRANGER)).toBeUndefined();
+  });
+
+  it('opens public chat even with an owner and allow-list configured', async () => {
+    const policy = new WecomKfAccessPolicy(await makeProfileDir(), config({
+      accessMode: 'public', ownerId: OWNER, allowedUsers: ['wm-friend-1'],
+    }));
+    expect(policy.decide(OWNER)).toEqual({ ok: true, reason: 'owner' });
+    expect(policy.decide('wm-friend-1')).toEqual({ ok: true, reason: 'allowed-user' });
+    expect(policy.decide(STRANGER)).toEqual({ ok: true, reason: 'allowed-public' });
+  });
+
   it('denies everyone when no owner, allow-list or bootstrap is configured', async () => {
     const policy = new WecomKfAccessPolicy(await makeProfileDir(), config());
     await policy.load();

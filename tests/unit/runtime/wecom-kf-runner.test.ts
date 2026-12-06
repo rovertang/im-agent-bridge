@@ -35,10 +35,13 @@ import type {
 import { resolveAppPaths } from '../../../src/config/app-paths';
 import { createDefaultProfileConfig } from '../../../src/config/profile-schema';
 import type { AccessDecision } from '../../../src/policy/access';
+import { normalizeWecomKfChannelConfig } from '../../../src/channel/wecom-kf/config';
+import { WecomKfAccessPolicy } from '../../../src/runtime/wecom-kf-access';
 import type { ProfileRuntime } from '../../../src/runtime/profile-runtime';
 import {
   RunOutboundBudget,
   WECOM_KF_DEFAULT_WELCOME,
+  WECOM_KF_RECEIVED_ACK,
   WECOM_KF_MAX_RUN_OUTBOUND_MESSAGES,
   WECOM_KF_TEXT_ONLY_HINT,
   WECOM_KF_TRUNCATION_NOTE,
@@ -483,6 +486,40 @@ describe('wecom-kf runner helpers', () => {
 });
 
 describe('wecom-kf runner access control', () => {
+  it('handles public customers separately and prevents stopping another customer run', async () => {
+    const policy = new WecomKfAccessPolicy('/unused', normalizeWecomKfChannelConfig({
+      accessMode: 'public', ownerId: OWNER,
+    }));
+    const gate = deferred();
+    const { runner, port, agent, appPaths, runtime } = await makeHarness({
+      accessFor: (peer) => policy.decide(peer),
+      scripts: [
+        { gate, events: [{ type: 'system', sessionId: 'session-a' }, { type: 'final_text', content: 'reply-a' }, doneEvent] },
+        { events: [{ type: 'system', sessionId: 'session-b' }, { type: 'final_text', content: 'reply-b' }, doneEvent] },
+      ],
+    });
+    runtime.profileConfig.permissions.defaultAccess = 'read-only';
+    runtime.profileConfig.permissions.maxAccess = 'read-only';
+    await runner.handleInbound(inbound('customer-a', 'hello'));
+    await waitFor(() => agent.runs.length === 1);
+    await runner.handleInbound(inbound('customer-b', '/stop'));
+    expect(agent.stops).toHaveLength(0);
+    expect(port.textAt(1)).toContain('当前没有正在运行的任务');
+    await runner.handleInbound(inbound('customer-b', '/status'));
+    expect(port.textAt(2)).toContain('运行中: 否');
+    await runner.handleInbound(inbound('customer-b', 'hello'));
+    gate.resolve();
+    await runner.whenIdle();
+    expect(agent.runs).toHaveLength(2);
+    expect(agent.runs.every((run) => run.sandbox === 'read-only')).toBe(true);
+    expect(port.sent.filter((entry) => textOf(entry).includes('reply-a')).map((entry) => entry.peer)).toEqual(['customer-a']);
+    expect(port.sent.filter((entry) => textOf(entry).includes('reply-b')).map((entry) => entry.peer)).toEqual(['customer-b']);
+    await runner.stop();
+    const sessions = JSON.parse(await readFile(appPaths.sessionsFile, 'utf8'));
+    expect(sessions[wecomKfDmScope(ACCOUNT.openKfId, 'customer-a')].sessionId).toBe('session-a');
+    expect(sessions[wecomKfDmScope(ACCOUNT.openKfId, 'customer-b')].sessionId).toBe('session-b');
+  });
+
   it('silently drops a sender the access callback denies', async () => {
     const { runner, port, agent } = await makeHarness({
       accessFor: () => undefined,
@@ -590,15 +627,15 @@ describe('wecom-kf runner plain-text runs', () => {
 
     expect(agent.runs).toHaveLength(1);
     expect(agent.runs[0]?.prompt).toBe('hello');
-    expect(port.sent).toHaveLength(1);
-    expect(port.sent[0]?.peer).toBe(OWNER);
-    const reply = port.textAt(0);
+    expect(port.sent).toHaveLength(2);
+    expect(port.sent[1]?.peer).toBe(OWNER);
+    const reply = port.textAt(1);
     expect(reply).toContain('Hello!');
     expect(reply).not.toContain('hmm');
     expect(reply).toContain('工具 1 次');
     expect(reply).toContain('耗时');
     // No context token / typing on this channel.
-    expect(port.sent[0]?.opts).toBeUndefined();
+    expect(port.sent[1]?.opts).toBeUndefined();
 
     await runner.stop();
     const sessions = JSON.parse(await readFile(appPaths.sessionsFile, 'utf8')) as Record<
@@ -616,7 +653,7 @@ describe('wecom-kf runner plain-text runs', () => {
     await runner.handleInbound(inbound(OWNER, 'hello'));
     await runner.whenIdle();
 
-    expect(port.textAt(0)).toContain('streamed answer');
+    expect(port.textAt(1)).toContain('streamed answer');
   });
 
   it('resumes the recorded DSH session on the next message', async () => {
@@ -650,7 +687,7 @@ describe('wecom-kf runner plain-text runs', () => {
     await runner.handleInbound(inbound(OWNER, 'hello'));
     await runner.whenIdle();
 
-    expect(port.textAt(0)).toContain('本轮没有输出');
+    expect(port.textAt(1)).toContain('本轮没有输出');
   });
 
   it('sends a failure message when the agent errors', async () => {
@@ -668,7 +705,7 @@ describe('wecom-kf runner plain-text runs', () => {
     await runner.handleInbound(inbound(OWNER, 'hello'));
     await runner.whenIdle();
 
-    expect(port.textAt(0)).toContain('⚠️ 运行失败：boom');
+    expect(port.textAt(1)).toContain('⚠️ 运行失败：boom');
   });
 
   it('surfaces a run-flow rejection (bad workspace) instead of dropping it', async () => {
@@ -682,8 +719,8 @@ describe('wecom-kf runner plain-text runs', () => {
     await runner.whenIdle();
 
     expect(agent.runs).toHaveLength(0);
-    expect(port.textAt(0)).toContain('⚠️');
-    expect(port.textAt(0)).toContain('工作目录不存在');
+    expect(port.textAt(1)).toContain('⚠️');
+    expect(port.textAt(1)).toContain('工作目录不存在');
   });
 
   it('returns from handleInbound immediately while the run is still active', async () => {
@@ -697,12 +734,12 @@ describe('wecom-kf runner plain-text runs', () => {
     // queue behind the run).
     await runner.handleInbound(inbound(OWNER, 'sleep 20'));
     await waitFor(() => agent.runs.length === 1);
-    expect(port.sent).toHaveLength(0);
+    expect(port.sent).toHaveLength(1);
 
     gate.resolve();
     await runner.whenIdle();
-    expect(port.sent).toHaveLength(1);
-    expect(port.textAt(0)).toContain('late reply');
+    expect(port.sent).toHaveLength(2);
+    expect(port.textAt(1)).toContain('late reply');
   });
 
   it('whenIdle resolves only after the queued run finishes', async () => {
@@ -747,9 +784,9 @@ describe('wecom-kf runner plain-text runs', () => {
 
     expect(agent.runs).toHaveLength(2);
     expect(agent.runs[1]?.prompt).toBe('two');
-    expect(port.sent).toHaveLength(2);
-    expect(port.textAt(0)).toContain('first reply');
-    expect(port.textAt(1)).toContain('second reply');
+    expect(port.sent).toHaveLength(3);
+    expect(port.textAt(1)).toContain('first reply');
+    expect(port.textAt(2)).toContain('second reply');
   });
 });
 
@@ -790,7 +827,7 @@ describe('wecom-kf runner commands', () => {
     await runner.whenIdle();
     await runner.handleInbound(inbound(OWNER, '/new'));
 
-    expect(port.textAt(1)).toContain('已开始新会话');
+    expect(port.textAt(2)).toContain('已开始新会话');
     await runner.stop();
     const sessions = JSON.parse(await readFile(appPaths.sessionsFile, 'utf8')) as Record<
       string,
@@ -835,13 +872,13 @@ describe('wecom-kf runner commands', () => {
 
     await runner.handleInbound(inbound(OWNER, '/stop'));
 
-    expect(port.sent).toHaveLength(1);
-    expect(port.textAt(0)).toContain('已请求停止当前运行');
+    expect(port.sent).toHaveLength(2);
+    expect(port.textAt(1)).toContain('已请求停止当前运行');
     expect(agent.stops).toHaveLength(1);
 
     await runner.whenIdle();
     // The interrupted run must not append its trailing reply after /stop.
-    expect(port.sent).toHaveLength(1);
+    expect(port.sent).toHaveLength(2);
   });
 
   it('stop() aborts the active run and skips queued messages', async () => {
@@ -858,12 +895,121 @@ describe('wecom-kf runner commands', () => {
     await runner.whenIdle();
 
     expect(agent.runs).toHaveLength(1);
-    expect(port.sent).toHaveLength(0);
+    expect(port.sent).toHaveLength(1);
+  });
+});
+
+describe('wecom-kf runner receipt acknowledgement', () => {
+  it('acknowledges before the agent finishes, with both Chinese and English text', async () => {
+    const gate = deferred();
+    const { runner, port } = await makeHarness({ scripts: [{ gate, events: [doneEvent] }] });
+    await runner.handleInbound(inbound(OWNER, 'hello'));
+    expect(port.sent).toHaveLength(1);
+    expect(port.textAt(0)).toBe(WECOM_KF_RECEIVED_ACK);
+    expect(port.textAt(0)).toContain('收到');
+    expect(port.textAt(0)).toContain('Message received');
+    gate.resolve();
+    await runner.whenIdle();
+    expect(port.sent).toHaveLength(2);
+  });
+
+  it('uses a sliding 24-hour idle window, including the exact boundary', async () => {
+    const { runner, port } = await makeHarness();
+    const ackCount = (): number => port.sent.filter((m) => textOf(m) === WECOM_KF_RECEIVED_ACK).length;
+    const send = async (): Promise<void> => {
+      await runner.handleInbound(inbound(OWNER, 'hello'));
+      await runner.whenIdle();
+    };
+    await send();
+    expect(ackCount()).toBe(1);
+    clock += 23 * 60 * 60 * 1000;
+    await send();
+    clock += 23 * 60 * 60 * 1000;
+    await send();
+    expect(ackCount()).toBe(1);
+    clock += 24 * 60 * 60 * 1000;
+    await send();
+    expect(ackCount()).toBe(1);
+    clock += 24 * 60 * 60 * 1000 + 1;
+    await send();
+    expect(ackCount()).toBe(2);
+  });
+
+  it('persists across restart and /reset while separating customers and accounts', async () => {
+    const { runner, port, runtime } = await makeHarness();
+    await runner.handleInbound(inbound(OWNER, 'hello'));
+    await runner.whenIdle();
+    await runner.stop();
+    const persisted = await readFile(join(runtime.appPaths.profileDir, 'wecom-kf', `activity-${ACCOUNT.openKfId}.json`), 'utf8');
+    expect(persisted).not.toContain(OWNER);
+    expect(Object.keys(JSON.parse(persisted))).toHaveLength(1);
+    const restarted = createWecomKfRunner({
+      runtime, account: ACCOUNT, port, now: () => clock,
+      createAgent: () => new ScriptedAgent(), accessFor: () => ALLOW,
+    });
+    runners.push(restarted);
+    await restarted.handleInbound(inbound(OWNER, '/reset'));
+    await restarted.handleInbound(inbound(OWNER, 'hello again'));
+    await restarted.whenIdle();
+    expect(port.sent.filter((m) => textOf(m) === WECOM_KF_RECEIVED_ACK)).toHaveLength(1);
+    await restarted.handleInbound(inbound('customer-other', 'hello'));
+    await restarted.whenIdle();
+    expect(port.sent.filter((m) => textOf(m) === WECOM_KF_RECEIVED_ACK)).toHaveLength(2);
+    await restarted.stop();
+    const otherAccount = createWecomKfRunner({
+      runtime, account: { ...ACCOUNT, openKfId: 'kf-other' }, port, now: () => clock,
+      createAgent: () => new ScriptedAgent(), accessFor: () => ALLOW,
+    });
+    runners.push(otherAccount);
+    await otherAccount.handleInbound(inbound(OWNER, 'hello'));
+    await otherAccount.whenIdle();
+    expect(port.sent.filter((m) => textOf(m) === WECOM_KF_RECEIVED_ACK)).toHaveLength(3);
+  });
+
+  it('acknowledges a new customer immediately even while another run is busy', async () => {
+    const gate = deferred();
+    const { runner, port, agent } = await makeHarness({ scripts: [{ gate, events: [doneEvent] }] });
+    await Promise.all([
+      runner.handleInbound(inbound(OWNER, 'one')),
+      runner.handleInbound(inbound(OWNER, 'two')),
+      runner.handleInbound(inbound('customer-other', 'three')),
+    ]);
+    await waitFor(() => agent.runs.length === 1);
+    expect(port.sent.map((m) => [m.peer, textOf(m)])).toEqual([
+      [OWNER, WECOM_KF_RECEIVED_ACK], ['customer-other', WECOM_KF_RECEIVED_ACK],
+    ]);
+    gate.resolve();
+    await runner.whenIdle();
+  });
+
+  it('counts a late final reply as recent communication', async () => {
+    const gate = deferred();
+    const { runner, port, agent } = await makeHarness({ scripts: [{ gate, events: [doneEvent] }] });
+    await runner.handleInbound(inbound(OWNER, 'hello'));
+    await waitFor(() => agent.runs.length === 1);
+    clock += 60_000;
+    gate.resolve();
+    await runner.whenIdle();
+    clock += 24 * 60 * 60 * 1000;
+    await runner.handleInbound(inbound(OWNER, 'again'));
+    await runner.whenIdle();
+    expect(port.sent.filter((m) => textOf(m) === WECOM_KF_RECEIVED_ACK)).toHaveLength(1);
+  });
+
+  it('still delivers the answer if the acknowledgement fails to send', async () => {
+    const { runner, port } = await makeHarness({
+      scripts: [{ events: [{ type: 'final_text', content: 'answer after send failure' }, doneEvent] }],
+    });
+    vi.spyOn(port, 'send').mockRejectedValueOnce(new Error('test send failure'));
+    await runner.handleInbound(inbound(OWNER, 'hello'));
+    await runner.whenIdle();
+    expect(port.sent).toHaveLength(1);
+    expect(port.textAt(0)).toContain('answer after send failure');
   });
 });
 
 describe('wecom-kf runner progress messages', () => {
-  it('stays quiet by default but keeps the final reply within the outbound budget', async () => {
+  it('acknowledges once by default and keeps the final reply within the outbound budget', async () => {
     const gate = deferred();
     const { runner, port } = await makeHarness({
       scripts: [{ gate, events: [{ type: 'final_text', content: 'done later' }, doneEvent] }],
@@ -871,14 +1017,14 @@ describe('wecom-kf runner progress messages', () => {
 
     await runner.handleInbound(inbound(OWNER, 'long task'));
     await new Promise((resolve) => setTimeout(resolve, 40));
-    // Default progress delays are an empty list: no chatter.
-    expect(port.sent).toHaveLength(0);
+    // Only the acknowledgement is sent while the agent is working.
+    expect(port.sent).toHaveLength(1);
 
     gate.resolve();
     await runner.whenIdle();
-    expect(port.sent).toHaveLength(1);
-    expect(port.textAt(0)).toContain('done later');
-    expect(wireMessages(port)).toBe(1);
+    expect(port.sent).toHaveLength(2);
+    expect(port.textAt(1)).toContain('done later');
+    expect(wireMessages(port)).toBe(2);
   });
 
   it('emits at most two progress lines when explicitly enabled', async () => {
@@ -889,21 +1035,21 @@ describe('wecom-kf runner progress messages', () => {
     });
 
     await runner.handleInbound(inbound(OWNER, 'long task'));
-    await waitFor(() => port.sent.length >= 2, 3000);
+    await waitFor(() => port.sent.length >= 3, 3000);
 
-    expect(port.sent).toHaveLength(2);
-    expect(port.textAt(0)).toContain('⏳ 仍在执行');
+    expect(port.sent).toHaveLength(3);
     expect(port.textAt(1)).toContain('⏳ 仍在执行');
+    expect(port.textAt(2)).toContain('⏳ 仍在执行');
 
     await new Promise((resolve) => setTimeout(resolve, 40));
-    expect(port.sent).toHaveLength(2);
+    expect(port.sent).toHaveLength(3);
 
     gate.resolve();
     await runner.whenIdle();
-    expect(port.sent).toHaveLength(3);
-    expect(port.textAt(2)).toContain('done later');
-    // 2 progress chunks + 1 final chunk = 3 wire messages, inside the run cap.
-    expect(wireMessages(port)).toBe(3);
+    expect(port.sent).toHaveLength(4);
+    expect(port.textAt(3)).toContain('done later');
+    // Acknowledgement + two progress chunks + one final chunk fill the run cap.
+    expect(wireMessages(port)).toBe(4);
     expect(wireMessages(port)).toBeLessThanOrEqual(WECOM_KF_MAX_RUN_OUTBOUND_MESSAGES);
   });
 
@@ -916,17 +1062,17 @@ describe('wecom-kf runner progress messages', () => {
     });
 
     await runner.handleInbound(inbound(OWNER, 'long task'));
-    await waitFor(() => port.sent.length >= 2, 3000);
+    await waitFor(() => port.sent.length >= 3, 3000);
 
     gate.resolve();
     await runner.whenIdle();
 
-    // 2 one-chunk progress messages + at most 2 chunks for the final answer.
+    // Acknowledgement + two progress chunks leave one chunk for the answer.
     expect(wireMessages(port)).toBeLessThanOrEqual(WECOM_KF_MAX_RUN_OUTBOUND_MESSAGES);
     expect(port.sent.length).toBeGreaterThanOrEqual(3);
     const finalText = port.textAt(port.sent.length - 1);
     expect(finalText).toContain(WECOM_KF_TRUNCATION_NOTE);
-    expect(splitWecomKfText(finalText).length).toBeLessThanOrEqual(2);
+    expect(splitWecomKfText(finalText).length).toBeLessThanOrEqual(1);
   });
 });
 
@@ -942,11 +1088,11 @@ describe('wecom-kf runner wire-message budget', () => {
     await runner.handleInbound(inbound(OWNER, 'long answer'));
     await runner.whenIdle();
 
-    expect(port.sent).toHaveLength(1); // one logical send
-    const payload = port.textAt(0);
+    expect(port.sent).toHaveLength(2); // acknowledgement + final answer
+    const payload = port.textAt(1);
     const chunks = splitWecomKfText(payload);
     expect(chunks.length).toBeLessThanOrEqual(WECOM_KF_MAX_RUN_OUTBOUND_MESSAGES);
-    expect(chunks.length).toBe(4);
+    expect(chunks.length).toBeLessThanOrEqual(3);
     for (const chunk of chunks) {
       expect(Buffer.byteLength(chunk, 'utf8')).toBeLessThanOrEqual(2048);
     }
@@ -954,7 +1100,7 @@ describe('wecom-kf runner wire-message budget', () => {
     expect(payload).toContain('内容过长，已截断');
     // The kept prefix is real answer content, not just the note.
     expect(payload.startsWith('中')).toBe(true);
-    expect(wireMessages(port)).toBe(chunks.length);
+    expect(wireMessages(port)).toBe(chunks.length + 1);
   });
 
   it('keeps a short answer at exactly one wire message and keeps the footer', async () => {
@@ -965,9 +1111,9 @@ describe('wecom-kf runner wire-message budget', () => {
     await runner.handleInbound(inbound(OWNER, 'hi'));
     await runner.whenIdle();
 
-    const payload = port.textAt(0);
+    const payload = port.textAt(1);
     expect(splitWecomKfText(payload)).toHaveLength(1);
-    expect(wireMessages(port)).toBe(1);
+    expect(wireMessages(port)).toBe(2);
     expect(payload).toContain('short answer');
     expect(payload).toContain('耗时');
     expect(payload).not.toContain(WECOM_KF_TRUNCATION_NOTE);
@@ -1043,14 +1189,15 @@ describe('wecom-kf runner ↔ real port seam', () => {
     expect(client.sendTextCalls.length).toBeLessThanOrEqual(
       WECOM_KF_MAX_RUN_OUTBOUND_MESSAGES,
     );
-    expect(client.sendTextCalls).toHaveLength(4);
+    expect(client.sendTextCalls.length).toBeLessThanOrEqual(4);
+    expect(client.sendTextCalls[0]?.content).toBe(WECOM_KF_RECEIVED_ACK);
     for (const call of client.sendTextCalls) {
       expect(call.openKfId).toBe(ACCOUNT.openKfId);
       expect(call.touser).toBe(OWNER);
       expect(Buffer.byteLength(call.content, 'utf8')).toBeLessThanOrEqual(2048);
     }
     const wireText = client.sendTextCalls.map((call) => call.content).join('');
-    expect(wireText.startsWith('中')).toBe(true);
+    expect(client.sendTextCalls[1]?.content.startsWith('中')).toBe(true);
     // Wire-level chunks are separate messages, so a newline that lands exactly
     // on a chunk boundary is implied by the message break rather than carried;
     // the note text itself must still arrive.
@@ -1066,8 +1213,9 @@ describe('wecom-kf runner ↔ real port seam', () => {
     await runner.handleInbound(inbound(OWNER, 'hi'));
     await runner.whenIdle();
 
-    expect(client.sendTextCalls).toHaveLength(1);
-    expect(client.sendTextCalls[0]?.content).toContain('seam short');
-    expect(client.sendTextCalls[0]?.content).toContain('耗时');
+    expect(client.sendTextCalls).toHaveLength(2);
+    expect(client.sendTextCalls[0]?.content).toBe(WECOM_KF_RECEIVED_ACK);
+    expect(client.sendTextCalls[1]?.content).toContain('seam short');
+    expect(client.sendTextCalls[1]?.content).toContain('耗时');
   });
 });

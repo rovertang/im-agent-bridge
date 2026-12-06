@@ -327,6 +327,7 @@ kf
   .option('--callback-token <token>', 'callback Token (must match the WeCom console)')
   .option('--encoding-aes-key <key>', 'callback EncodingAESKey (43 chars)')
   .option('--owner-id <external_userid>', 'bind this external_userid as the owner')
+  .option('--access-mode <mode>', 'customer access: restricted (default) or public (everyone)')
   .option('--allow-user <external_userid...>', 'allow-list of external_userid values')
   .option(
     '--bind-first-user',
@@ -350,6 +351,7 @@ kf
     callbackToken?: string;
     encodingAesKey?: string;
     ownerId?: string;
+    accessMode?: string;
     allowUser?: string[];
     bindFirstUser?: boolean;
     welcomeText?: string;

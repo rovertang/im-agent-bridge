@@ -71,6 +71,8 @@ export interface WecomKfChannelConfig {
   };
   /** `external_userid` bound as the profile owner. */
   ownerId?: string;
+  /** Public customer service opts in to all senders; absent = restricted. */
+  accessMode?: 'restricted' | 'public';
   /** Allow-listed `external_userid`s (fail-closed by default). */
   allowedUsers: string[];
   /**
@@ -139,6 +141,7 @@ export function createWecomKfConfigTemplate(
       pollIntervalMs: WECOM_KF_DEFAULT_POLL_INTERVAL_MS,
     },
     allowedUsers: [],
+    accessMode: 'restricted',
     // Fail-closed by default: a KF link can be opened by anyone, and this bot
     // runs commands on the host. Opt in explicitly for a first-run smoke test.
     bindFirstUserAsOwner: false,
@@ -228,6 +231,7 @@ export function normalizeWecomKfChannelConfig(input: unknown): WecomKfChannelCon
     ...(baseUrl ? { baseUrl } : {}),
     receive: { mode, callback, pollIntervalMs },
     ...(ownerId ? { ownerId } : {}),
+    accessMode: raw.accessMode === 'public' ? 'public' : 'restricted',
     allowedUsers: Array.isArray(raw.allowedUsers)
       ? raw.allowedUsers
           .filter((entry): entry is string => typeof entry === 'string')
@@ -308,6 +312,7 @@ function toStoredConfig(config: WecomKfChannelConfig): Record<string, unknown> {
     },
     ...(config.ownerId ? { ownerId: config.ownerId } : {}),
     allowedUsers: config.allowedUsers,
+    accessMode: config.accessMode ?? 'restricted',
     bindFirstUserAsOwner: config.bindFirstUserAsOwner,
     ...(config.welcomeText !== undefined ? { welcomeText: config.welcomeText } : {}),
     showProgress: config.showProgress,

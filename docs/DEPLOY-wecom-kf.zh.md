@@ -113,7 +113,7 @@ lark-channel-bridge kf check  --profile kf     # 用 corpId/secret 换 access_to
 | `receive.callback.path` | 与企微后台 URL 的路径部分一致，默认 `/wecom-kf/callback` |
 | `receive.callback.publicUrl` | **改成新服务器的域名**（仅供排错/提示；真正生效的是企微后台里填的 URL） |
 | `receive.callback.token` / `encodingAesKey` | 与企微后台填写的**完全一致**，否则回调一律 403 |
-| `ownerId` / `allowedUsers` | 建议显式配置；`bindFirstUserAsOwner` 默认 `false`（fail-closed，见 §8） |
+| `accessMode` / `ownerId` / `allowedUsers` | 默认 `restricted`，需配置 owner/白名单；公开客服用 `public`（见 §8） |
 | `baseUrl` | 默认 `https://qyapi.weixin.qq.com`，一般不用改 |
 
 企微后台「接收消息服务器配置」也必须同步改成新域名：
@@ -295,7 +295,8 @@ lark-channel-bridge restart --profile <profile>
     "pollIntervalMs": 3000                  // poll/both 模式的轮询间隔，≥1000
   },
 
-  "ownerId": "<owner 的 external_userid>",  // 推荐显式填写：只有该用户可对话
+  "accessMode": "restricted",             // public = 所有人可聊天，无需配对；默认 restricted
+  "ownerId": "<owner 的 external_userid>",  // restricted 模式下，owner 和白名单用户可对话
   "allowedUsers": [],                      // 或给白名单
   "bindFirstUserAsOwner": false,           // 默认 false；仅"有人看着的首次联调"临时设 true
   "welcomeText": "你好，我是 AI 助手，直接发送消息即可对话（发送 /help 查看命令）。",
@@ -305,6 +306,19 @@ lark-channel-bridge restart --profile <profile>
 
 查询自己的 `external_userid`：先给客服发一条消息，再执行
 `lark-channel-bridge kf sync --profile kf`，输出里每行都有 `external_userid=`。
+
+面向所有客户提供服务时，启用公开聊天，无需逐人查 ID 或授权：
+
+```bash
+lark-channel-bridge kf config --profile kf --access-mode public
+lark-channel-bridge restart --profile kf
+```
+
+此设置持久保存，重启后仍然有效。公开模式下即使保留 `ownerId` / `allowedUsers`，
+其他用户也能聊天，但不会成为 owner；`bindFirstUserAsOwner` 不会绑定访客。
+AI 的执行权限仍取决于 profile 的 `permissions`，公开客服建议使用只读权限和专用工作目录。
+切回限制访问时执行 `kf config --profile kf --access-mode restricted` 并重启，
+恢复原有 owner/白名单。此前被拦截的消息不会自动补答，用户需重新发送。
 
 ---
 
@@ -325,7 +339,7 @@ lark-channel-bridge run|start|stop|restart|status|unregister --profile kf
 ```
 
 常用 `kf config` 旗标：`--corp-id --open-kf-id --secret --mode --callback-host --callback-port
---callback-path --callback-public-url --callback-token --encoding-aes-key --owner-id --allow-user
+--callback-path --callback-public-url --callback-token --encoding-aes-key --owner-id --allow-user --access-mode
 --bind-first-user --welcome-text --show-progress --reset`。
 
 ---
@@ -347,7 +361,25 @@ lark-channel-bridge run|start|stop|restart|status|unregister --profile kf
 
 - [ ] 发布包不含任何凭证（可用 `grep -r "corpsecret\|encodingAesKey" im-agent-bridge/` 复核，只应出现在代码与测试占位符里）
 - [ ] `~/.lark-channel`（或 `$LARK_CHANNEL_HOME`）权限 `700`；`wecom-kf/config.json` 权限 `600`
-- [ ] `ownerId`（或 `allowedUsers`）已显式配置；`bindFirstUserAsOwner` 为 `false`
+- [ ] 已选择访问模式：`restricted` 配置 owner/白名单，或 `public` 允许所有客户；`bindFirstUserAsOwner` 为 `false`
 - [ ] 回调路径**没有**套 basic_auth / IP 白名单
 - [ ] 服务以专用系统用户运行，权限范围与业务相符（该 agent 会在本机执行命令）
 - [ ] 备份 `config.json` 到受控位置（含 Secret 与回调 AESKey）
+
+## 12. 收到消息的即时确认
+
+所有微信客服 profile 默认启用，无需配置。每位客户首次发送普通文本，或距离上次沟通
+**超过 24 小时**后再次发消息时，会在 AI 开始处理前收到一条中英双语提示：
+
+> 收到，正在为你准备回复，请稍等……
+>
+> Message received. I’m preparing a reply. Please wait…
+
+随后正常发送正式回答。窗口按最近沟通时间滚动计算，持续聊天不会每天重复提示；
+客户消息及 bridge 成功发送的回复都会更新沟通时间。命令和不支持的消息已有即时回复，
+不额外发送确认提示。进入客服的欢迎事件独立处理，不占用此窗口；未授权用户不发送提示。
+
+时间记录按 profile、客服账号、客户隔离，保存在 `wecom-kf/activity-<客服账号>.json`，
+使用客户 ID 的哈希及时间戳，不保存消息正文；重启或 `/new`、`/reset` 不清除此记录。
+确认提示计入单次运行最多 4 条出站消息的额度，长回答可能因此少一个分片。
+此功能仅适用于微信客服，不影响微信 iLink、Lark 等其他渠道。

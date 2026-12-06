@@ -3,7 +3,8 @@
  *
  * A 微信客服 link is public: anyone holding it can open a conversation, and
  * this bridge can execute code on the host. The policy is therefore
- * fail-closed:
+ * fail-closed by default; `accessMode: 'public'` explicitly opens customer
+ * chat to everyone without binding them as owners. In restricted mode:
  *
  *   - `ownerId` in the channel config always wins;
  *   - otherwise an explicit `allowedUsers` allow-list;
@@ -92,6 +93,7 @@ export class WecomKfAccessPolicy {
     const owner = this.ownerId;
     if (owner && peer === owner) return { ok: true, reason: 'owner' };
     if (this.config.allowedUsers.includes(peer)) return { ok: true, reason: 'allowed-user' };
+    if (this.config.accessMode === 'public') return { ok: true, reason: 'allowed-public' };
     return undefined;
   }
 
@@ -114,6 +116,7 @@ export class WecomKfAccessPolicy {
   async bindFirstUserIfEligible(externalUserId: string): Promise<boolean> {
     const peer = externalUserId.trim();
     if (!peer) return false;
+    if (this.config.accessMode === 'public') return false;
     if (this.config.ownerId) return false;
     if (this.config.allowedUsers.length > 0) return false;
     if (this.config.bindFirstUserAsOwner !== true) return false;

@@ -17,6 +17,7 @@ export interface AccessDecision {
     | 'owner'
     | 'allowed-team'
     | 'allowed-user'
+    | 'allowed-public'
     | 'allowed-admin'
     | 'allowed-chat'
     | 'comment-mention'
