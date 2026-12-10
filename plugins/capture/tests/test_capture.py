@@ -23,8 +23,11 @@ def test_text_and_file_replay(tmp_path):
     media = next((tmp_path / "media").rglob("*.bin"))
     assert media.read_bytes() == source.read_bytes()
     message["id"] = "two"
+    message["receivedAt"] += 1000
+    message["text"] = "new text"
     message["attachments"] = [{"kind": "image", "name": "image", "error": "unavailable"}]
     assert capture(message)["status"] == "partial"
+    assert note.read_text().index("new text") < note.read_text().index("raw text")
 
 
 def test_multiple_links_and_failure(tmp_path, monkeypatch):
@@ -107,7 +110,7 @@ def test_bundle_memos_complete_ordered_and_retryable(tmp_path, monkeypatch):
     duplicate = message("duplicate", "16:00:00", "https://example.com/article")
     assert capture(duplicate)["status"] == "ok"
     content = memo.read_text()
-    assert content.index("09:00:00") < content.index("12:00:00") < content.index("15:00:00") < content.index("16:00:00")
+    assert content.index("16:00:00") < content.index("15:00:00") < content.index("12:00:00") < content.index("09:00:00")
     assert "  链接前的说明  " in content
     assert content.count("## 12:00:00") == 1
     assert "抓取失败，已存根" not in content
@@ -126,3 +129,31 @@ def test_bundle_memos_complete_ordered_and_retryable(tmp_path, monkeypatch):
     assert next(memo.parent.glob("assets/1206/*picture.png")).read_bytes() == image.read_bytes()
     assert next(memo.parent.glob("assets/1206/*voice.silk")).read_bytes() == voice.read_bytes()
     assert not (tmp_path / "memos/2026/1207.md").exists()
+
+
+def test_existing_ascending_memo_is_reordered_on_write(tmp_path):
+    from datetime import datetime
+    from wxlink.capture import MEMO_ENTRY, upsert_memo
+
+    note = tmp_path / "memo.md"
+    early, late, newest = "a" * 64, "b" * 64, "c" * 64
+    morning = datetime.fromisoformat("2026-12-06T09:00:00+08:00")
+    afternoon = datetime.fromisoformat("2026-12-06T15:00:00+08:00")
+    evening = datetime.fromisoformat("2026-12-06T18:00:00+08:00")
+    note.write_text(
+        "# 日记\n\n"
+        f"<!-- capture:{early} at:{morning.isoformat()} -->\n## 09:00:00\n\n早上\n<!-- /capture:{early} -->\n\n"
+        "手工记录\n\n"
+        f"<!-- capture:{late} at:{afternoon.isoformat()} -->\n## 15:00:00\n\n下午\n<!-- /capture:{late} -->\n\n"
+        "结尾\n",
+        encoding="utf-8",
+    )
+
+    upsert_memo(note, newest, evening, ["晚上"])
+    upsert_memo(note, late, afternoon, ["下午更新"])
+    content = note.read_text(encoding="utf-8")
+    assert [match[1] for match in MEMO_ENTRY.finditer(content)] == [newest, late, early]
+    assert content.startswith("# 日记\n\n")
+    assert content.index("下午更新") < content.index("手工记录") < content.index("早上")
+    assert content.endswith("结尾\n")
+    assert content.count("下午") == 1

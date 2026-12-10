@@ -62,6 +62,13 @@ def receipt_path(path: Path, roots: tuple[Path, ...]) -> str:
 def upsert_memo(note: Path, key: str, moment: datetime, lines: list[str]) -> None:
     old = note.read_text(encoding="utf-8") if note.exists() else ""
     matches = list(MEMO_ENTRY.finditer(old))
+    # Normalize previously ascending daily notes while keeping other Markdown
+    # in its original slots.
+    ordered = sorted(matches, key=lambda match: datetime.fromisoformat(match[2]), reverse=True)
+    if ordered != matches:
+        entries = iter(match[0] for match in ordered)
+        old = MEMO_ENTRY.sub(lambda _: next(entries), old)
+        matches = list(MEMO_ENTRY.finditer(old))
     block = "\n".join([
         f"<!-- capture:{key} at:{moment.isoformat()} -->",
         f"## {moment:%H:%M:%S}", "", *lines,
@@ -72,7 +79,7 @@ def upsert_memo(note: Path, key: str, moment: datetime, lines: list[str]) -> Non
             atomic_write(note, old[:match.start()] + block + old[match.end():].lstrip("\n"))
             return
     for match in matches:
-        if datetime.fromisoformat(match[2]) > moment:
+        if datetime.fromisoformat(match[2]) <= moment:
             atomic_write(note, old[:match.start()] + block + old[match.start():])
             return
     prefix = old.rstrip("\n") + "\n\n" if old else ""
@@ -148,7 +155,7 @@ def _capture(message: dict) -> dict:
     if failures:
         lines.extend(["", *failures])
     # Record original message before network activity. A stable marker makes
-    # daily append safe to replay after a process interruption.
+    # daily writes safe to replay after a process interruption.
     if bundle:
         upsert_memo(note, key, moment, lines)
     elif config.get("organization", "daily") == "individual":
@@ -159,7 +166,7 @@ def _capture(message: dict) -> dict:
         old = note.read_text() if note.exists() else ""
         marker = f"<!-- capture:{key} -->"
         if marker not in old:
-            atomic_write(note, old + "\n".join(lines) + "\n\n")
+            atomic_write(note, "\n".join(lines) + "\n\n" + old)
     os.environ["WXLINK_LAYOUT"] = "bundle" if bundle else "flat"
     os.environ["WXLINK_ARTICLES_DIR"] = str(clips_dir)
     os.environ["WXLINK_INDEX"] = str(index)
