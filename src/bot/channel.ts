@@ -288,6 +288,9 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
     const dispatcher = new ScriptDispatcher(appPaths.rootDir, join(appPaths.profileDir, 'script-jobs'), handler,
       async (message, route, text) => {
         await port.send(route, { kind: 'text', text }, { replyTo: message.id });
+      }, {
+        workspace: controls.profileConfig.workspaces.default ?? appPaths.defaultWorkspaceDir,
+        profileDir: appPaths.profileDir,
       });
     channel.on({
       message: async msg => {

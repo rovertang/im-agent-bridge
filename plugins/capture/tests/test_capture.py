@@ -157,3 +157,38 @@ def test_existing_ascending_memo_is_reordered_on_write(tmp_path):
     assert content.index("下午更新") < content.index("手工记录") < content.index("早上")
     assert content.endswith("结尾\n")
     assert content.count("下午") == 1
+
+
+def test_capture_isolates_profiles_by_workspace_and_profile_dir(tmp_path):
+    from datetime import datetime
+    from wxlink.capture import capture
+
+    def run(profile: str, text: str):
+        ws = tmp_path / "workspaces" / profile
+        pdir = tmp_path / "profiles" / profile
+        return capture({
+            "protocolVersion": 1,
+            "channel": "weixin",
+            "profile": profile,
+            "scope": f"user-{profile}",
+            "id": f"msg-{profile}",
+            "receivedAt": int(datetime.fromisoformat("2026-12-10T23:00:00+08:00").timestamp() * 1000),
+            "sentAt": int(datetime.fromisoformat("2026-12-10T23:00:00+08:00").timestamp() * 1000),
+            "text": text,
+            "attachments": [],
+            "workspace": str(ws),
+            "profileDir": str(pdir),
+            "config": {"layout": "bundle", "timezone": "Asia/Shanghai", "organization": "daily"},
+        })
+
+    assert run("wx", "main memo")["status"] == "ok"
+    assert run("wx-alt", "alt memo")["status"] == "ok"
+
+    wx_memo = tmp_path / "workspaces/wx/memos/2026/1210.md"
+    alt_memo = tmp_path / "workspaces/wx-alt/memos/2026/1210.md"
+    assert "main memo" in wx_memo.read_text(encoding="utf-8")
+    assert "alt memo" not in wx_memo.read_text(encoding="utf-8")
+    assert "alt memo" in alt_memo.read_text(encoding="utf-8")
+    assert "main memo" not in alt_memo.read_text(encoding="utf-8")
+    assert list((tmp_path / "profiles/wx/capture-state/messages").glob("*.json"))
+    assert list((tmp_path / "profiles/wx-alt/capture-state/messages").glob("*.json"))

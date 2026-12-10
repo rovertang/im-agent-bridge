@@ -72,8 +72,13 @@ export function registerPluginCommands(program: Command, profile: Command): void
   });
   for (const command of ['enable', 'disable', 'configure', 'uninstall'] as const) {
     const sub = plugin.command(command + ' <id>');
-    if (command === 'configure') sub.argument('<json-file>');
-    sub.action(async (id: string, file: string) => {
+    if (command === 'configure') {
+      sub.argument('<json-file>');
+      sub.option('--profile <name>', 'override plugin config for a specific profile');
+    }
+    sub.action(async (id: string, fileOrOpts: string | { profile?: string }, maybeOpts?: { profile?: string }) => {
+      const file = typeof fileOrOpts === 'string' ? fileOrOpts : '';
+      const opts = typeof fileOrOpts === 'string' ? (maybeOpts ?? {}) : fileOrOpts;
       const { rootDir, configFile } = paths();
       await readManifest(pluginDirectory(rootDir, id));
       const root = await loadRootConfig(configFile);
@@ -87,7 +92,12 @@ export function registerPluginCommands(program: Command, profile: Command): void
         if (command === 'configure') {
           const config = JSON.parse(await readFile(file, 'utf8'));
           if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error('Invalid plugin config');
-          settings.config = config;
+          if (opts.profile) {
+            if (!root?.profiles[opts.profile]) throw new Error(`Profile not found: ${opts.profile}`);
+            settings.profiles = { ...settings.profiles, [opts.profile]: config };
+          } else {
+            settings.config = config;
+          }
         } else settings.enabled = command === 'enable';
         await savePluginSettings(rootDir, id, settings);
       }

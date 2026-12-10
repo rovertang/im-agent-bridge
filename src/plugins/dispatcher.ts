@@ -14,6 +14,11 @@ interface Job {
   failed?: boolean;
 }
 
+export interface ScriptContext {
+  workspace?: string;
+  profileDir?: string;
+}
+
 export class ScriptDispatcher {
   private tail = Promise.resolve();
   private stopped = false;
@@ -25,6 +30,7 @@ export class ScriptDispatcher {
     private readonly directory: string,
     private readonly handler: ScriptHandler,
     private readonly reply: (message: ScriptMessage, route: string, text: string) => Promise<void>,
+    private readonly context?: ScriptContext,
   ) {}
 
   async start(): Promise<void> {
@@ -100,7 +106,7 @@ export class ScriptDispatcher {
   }
 
   private async execute(message: ScriptMessage): Promise<ScriptResult> {
-    const entry = await resolveScript(this.root, this.handler);
+    const entry = await resolveScript(this.root, this.handler, message.profile);
     if (this.stopped) throw new Error('Script dispatcher stopped');
     return new Promise((resolve, reject) => {
       const child = spawn(entry.executable, entry.args, {
@@ -127,7 +133,12 @@ export class ScriptDispatcher {
           resolve({ ...result, reply: result.reply.slice(0, 4000) });
         } catch (err) { reject(err); }
       });
-      child.stdin.end(JSON.stringify({ ...message, config: entry.config }));
+      child.stdin.end(JSON.stringify({
+        ...message,
+        ...(this.context?.workspace ? { workspace: this.context.workspace } : {}),
+        ...(this.context?.profileDir ? { profileDir: this.context.profileDir } : {}),
+        config: entry.config,
+      }));
     });
   }
 

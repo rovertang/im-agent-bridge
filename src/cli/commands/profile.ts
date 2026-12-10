@@ -1,5 +1,5 @@
 import { normalizeHandler } from '../../plugins/protocol';
-import { resolveScript } from '../../plugins/store';
+import { removeProfilePluginOverrides, resolveScript } from '../../plugins/store';
 import { existsSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { resolveAppPaths } from '../../config/app-paths';
@@ -240,9 +240,11 @@ export async function runProfileRemove(
       }
       if (result.purged) {
         await result.cleanup?.();
+        await removeProfilePluginOverrides(rootDir, name);
         console.log(`已永久删除 profile: ${name}`);
         return;
       }
+      await removeProfilePluginOverrides(rootDir, name);
       console.log(`已归档 profile: ${name} -> ${result.archivedTo}`);
     } finally {
       await lock.release().catch(() => {});

@@ -37,6 +37,7 @@ node dist/cli.js plugin list
 
 ```bash
 node dist/cli.js plugin configure capture ~/capture-config.json
+node dist/cli.js plugin configure capture ~/capture-alt-config.json --profile alt
 node dist/cli.js plugin enable capture
 node dist/cli.js stop --profile demo
 node dist/cli.js profile handler demo script --plugin capture
@@ -44,6 +45,8 @@ node dist/cli.js start --profile demo
 node dist/cli.js profile list
 node dist/cli.js plugin list
 ```
+
+多 Profile 共用同一插件时，推荐全局 `config` 只保存公共选项（如 `layout`、`timezone`、`summary`），不写死单个 Profile 的数据路径。Bridge 执行插件时会自动传入当前 Profile 的 `workspace` 和 `profileDir`，`capture` 插件默认将内容写入各自 Profile 的 `<workspace>/memos`、`<workspace>/clips` 及 `<profileDir>/capture-state/`，天然与飞书 Profile 一样按 Profile 隔离。如需为某个 Profile 单独覆写路径或参数，可在 `plugin configure` 时传 `--profile <name>`（或编辑 `plugin-settings/<id>.json` 中的 `profiles.<name>`），未覆盖的字段继承全局 `config`。
 
 新建 Profile 时可以使用 `profile create demo --channel weixin --plugin capture`，再按照微信登录手册完成渠道登录。Lark 和微信客服使用各自原有的渠道配置和凭据。
 

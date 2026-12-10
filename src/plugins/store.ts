@@ -87,18 +87,44 @@ export function pluginSettingsPath(root: string, id: string): string {
   return join(root, 'plugin-settings', pluginId(id) + '.json');
 }
 
-export async function pluginSettings(root: string, id: string): Promise<{ enabled?: boolean; config?: Record<string, unknown> }> {
+export interface PluginSettings {
+  enabled?: boolean;
+  config?: Record<string, unknown>;
+  profiles?: Record<string, Record<string, unknown>>;
+}
+
+export async function pluginSettings(root: string, id: string): Promise<PluginSettings> {
   return readFile(pluginSettingsPath(root, id), 'utf8').then(JSON.parse, err => {
     if (err.code === 'ENOENT') return {};
     throw err;
   });
 }
 
-export async function savePluginSettings(root: string, id: string, settings: Awaited<ReturnType<typeof pluginSettings>>): Promise<void> {
+export async function savePluginSettings(root: string, id: string, settings: PluginSettings): Promise<void> {
   await writeFileAtomic(pluginSettingsPath(root, id), JSON.stringify(settings, null, 2));
 }
 
-export async function resolveScript(root: string, handler: ScriptHandler) {
+export async function removeProfilePluginOverrides(root: string, profile: string): Promise<void> {
+  const settingsDir = join(root, 'plugin-settings');
+  const entries = await readdir(settingsDir, { withFileTypes: true }).catch(err => {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw err;
+  });
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+    const id = entry.name.slice(0, -'.json'.length);
+    const settings = await pluginSettings(root, id).catch(() => undefined);
+    if (!settings?.profiles || !(profile in settings.profiles)) continue;
+    const nextProfiles = { ...settings.profiles };
+    delete nextProfiles[profile];
+    const next: PluginSettings = { ...settings };
+    if (Object.keys(nextProfiles).length > 0) next.profiles = nextProfiles;
+    else delete next.profiles;
+    await savePluginSettings(root, id, next);
+  }
+}
+
+export async function resolveScript(root: string, handler: ScriptHandler, profile?: string) {
   if ('executable' in handler) {
     await access(handler.executable);
     return { executable: handler.executable, args: handler.args, config: {}, cwd: undefined };
@@ -109,10 +135,15 @@ export async function resolveScript(root: string, handler: ScriptHandler) {
   if (settings.enabled === false) throw new Error('Plugin disabled');
   const executable = manifest.executable.startsWith('.') ? resolve(cwd, manifest.executable) : manifest.executable;
   if (executable.includes('/')) await access(executable);
+  const baseConfig = settings.config ?? {};
+  const override = profile ? settings.profiles?.[profile] : undefined;
+  const config = override && typeof override === 'object' && !Array.isArray(override)
+    ? { ...baseConfig, ...override }
+    : baseConfig;
   return {
     executable,
     args: manifest.args,
     cwd,
-    config: settings.config ?? {},
+    config,
   };
 }

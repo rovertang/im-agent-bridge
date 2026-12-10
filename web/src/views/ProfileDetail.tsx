@@ -146,16 +146,19 @@ export function ProfileDetail({ profile, onBack }: { profile: string; onBack: ()
               <Badge variant={selectedPlugin.ready ? "success" : "outline"}>{selectedPlugin.ready ? "插件就绪" : "插件不可用"}</Badge>
               <Button className="ml-2" size="sm" variant="outline" onClick={async () => {
                 try {
-                  const result = await apiGet<{ config: Record<string, unknown> }>("/api/plugins/config?id=" + encodeURIComponent(selectedPlugin.id));
+                  const result = await apiGet<{ config: Record<string, unknown> }>(
+                    `/api/plugins/config?id=${encodeURIComponent(selectedPlugin.id)}&profile=${encodeURIComponent(profile)}`,
+                  );
                   setPluginConfig(JSON.stringify(result.config, null, 2));
                 } catch (err) { toast.error(String(err)); }
               }}>配置插件</Button>
               {pluginConfig !== null && <>
+                <p className="text-xs text-muted-foreground">此处仅保存当前 Profile 的插件覆盖配置（留空对象 {"{}"} 继承全局配置并默认写入当前 Profile 工作目录）。</p>
                 <textarea className="w-full rounded border bg-background p-2 font-mono text-sm" rows={10}
                   value={pluginConfig} onChange={e => setPluginConfig(e.target.value)} aria-label="插件 JSON 配置" />
                 <Button size="sm" onClick={async () => {
                   try {
-                    await apiPost("/api/plugins/config", { id: selectedPlugin.id, config: JSON.parse(pluginConfig) });
+                    await apiPost("/api/plugins/config", { id: selectedPlugin.id, profile, config: JSON.parse(pluginConfig) });
                     setPluginConfig(null);
                     toast.success("插件配置已保存");
                   } catch (err) { toast.error(String(err)); }

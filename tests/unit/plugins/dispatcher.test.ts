@@ -1,8 +1,9 @@
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
 import { ScriptDispatcher } from '../../../src/plugins/dispatcher';
+import { pluginSettings, removeProfilePluginOverrides, savePluginSettings } from '../../../src/plugins/store';
 import { normalizeProfileConfig } from '../../../src/config/profile-schema';
 import type { ScriptMessage } from '../../../src/plugins/protocol';
 
@@ -58,5 +59,67 @@ describe('script mode', () => {
       expect(JSON.parse(await readFile(join(dir, file!), 'utf8')).failed).toBe(true);
       await dispatcher.stop();
     } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
+  it('merges per-profile plugin config overrides while preserving base config', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'script-plugin-profile-'));
+    try {
+      const pluginDir = join(root, 'plugins', 'echo');
+      await mkdir(pluginDir, { recursive: true });
+      await writeFile(join(pluginDir, 'plugin.json'), JSON.stringify({
+        id: 'echo',
+        name: 'Echo',
+        version: '1.0.0',
+        protocolVersion: 1,
+        contribution: 'message-handler',
+        executable: process.execPath,
+        args: ['-e', "let s='';process.stdin.on('data',c=>s+=c);process.stdin.on('end',()=>console.log(JSON.stringify({status:'ok',reply:JSON.stringify(JSON.parse(s).config)})))"],
+      }));
+      await savePluginSettings(root, 'echo', {
+        config: { textDir: '/default/memos', timezone: 'Asia/Shanghai', layout: 'bundle' },
+        profiles: { alt: { textDir: '/alt/memos' } },
+      });
+
+      const replies: string[] = [];
+      const dispatcher = new ScriptDispatcher(root, join(root, 'jobs'), { kind: 'script', plugin: 'echo' }, async (_m, _r, text) => {
+        replies.push(text);
+      });
+      await dispatcher.start();
+      await dispatcher.accept({ ...message, profile: 'main', id: 'm1' });
+      await dispatcher.accept({ ...message, profile: 'alt', id: 'm2' });
+      await dispatcher.whenIdle();
+      await dispatcher.stop();
+
+      expect(JSON.parse(replies[0]!)).toEqual({ textDir: '/default/memos', timezone: 'Asia/Shanghai', layout: 'bundle' });
+      expect(JSON.parse(replies[1]!)).toEqual({ textDir: '/alt/memos', timezone: 'Asia/Shanghai', layout: 'bundle' });
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('forwards profile workspace and profileDir to scripts and cleans removed profile overrides', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'script-context-'));
+    try {
+      const handler = { kind: 'script' as const, executable: process.execPath, args: [
+        '-e', "let s='';process.stdin.on('data',c=>s+=c);process.stdin.on('end',()=>{const m=JSON.parse(s);console.log(JSON.stringify({status:'ok',reply:JSON.stringify({workspace:m.workspace,profileDir:m.profileDir})}));})",
+      ] };
+      const replies: string[] = [];
+      const dispatcher = new ScriptDispatcher(root, join(root, 'jobs'), handler, async (_m, _r, text) => {
+        replies.push(text);
+      }, { workspace: '/ws/alt', profileDir: '/state/profiles/alt' });
+      await dispatcher.start();
+      await dispatcher.accept({ ...message, profile: 'alt', id: 'ctx-1' });
+      await dispatcher.whenIdle();
+      await dispatcher.stop();
+      expect(JSON.parse(replies[0]!)).toEqual({ workspace: '/ws/alt', profileDir: '/state/profiles/alt' });
+
+      await savePluginSettings(root, 'capture', {
+        config: { layout: 'bundle' },
+        profiles: { wx: { textDir: '/wx/memos' }, alt: { textDir: '/alt/memos' } },
+      });
+      await removeProfilePluginOverrides(root, 'alt');
+      expect(await pluginSettings(root, 'capture')).toEqual({
+        config: { layout: 'bundle' },
+        profiles: { wx: { textDir: '/wx/memos' } },
+      });
+    } finally { await rm(root, { recursive: true, force: true }); }
   });
 });

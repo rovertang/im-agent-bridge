@@ -341,7 +341,10 @@ class WecomKfRunnerImpl implements WecomKfRunner {
     if (handler?.kind === 'script') {
       this.script = new ScriptDispatcher(deps.runtime.appPaths.rootDir,
         join(deps.runtime.appPaths.profileDir, 'script-jobs'), handler,
-        async (message, route, text) => { await this.port.send(message.scope, { kind: 'text', text }); });
+        async (message, route, text) => { await this.port.send(message.scope, { kind: 'text', text }); }, {
+          workspace: deps.runtime.profileConfig.workspaces.default ?? deps.runtime.appPaths.defaultWorkspaceDir,
+          profileDir: deps.runtime.appPaths.profileDir,
+        });
       this.scriptReady = this.script.start();
       return;
     }

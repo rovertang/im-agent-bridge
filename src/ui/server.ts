@@ -168,15 +168,34 @@ async function route(
   }
   if (path === '/api/plugins/config' && (g || p)) {
     const root = resolvePluginPaths({ rootDir: deps.rootDir }).rootDir;
-    const body = p ? (await readJsonBody(req)) as { id?: string; config?: unknown } : undefined;
+    const body = p ? (await readJsonBody(req)) as { id?: string; profile?: string; config?: unknown } : undefined;
     const id = body?.id ?? url.searchParams.get('id');
+    const profile = body?.profile ?? url.searchParams.get('profile') ?? undefined;
     if (!id) throw new HttpError(400, 'plugin id required');
     await readManifest(pluginDirectory(root, id));
     const settings = await pluginSettings(root, id);
     if (p) {
       if (!body?.config || typeof body.config !== 'object' || Array.isArray(body.config)) throw new HttpError(400, 'Invalid plugin config');
-      await savePluginSettings(root, id, { ...settings, config: body.config as Record<string, unknown> });
+      const nextConfig = body.config as Record<string, unknown>;
+      if (profile) {
+        const nextProfiles = { ...settings.profiles };
+        if (Object.keys(nextConfig).length > 0) nextProfiles[profile] = nextConfig;
+        else delete nextProfiles[profile];
+        const next = { ...settings };
+        if (Object.keys(nextProfiles).length > 0) next.profiles = nextProfiles;
+        else delete next.profiles;
+        await savePluginSettings(root, id, next);
+      } else {
+        await savePluginSettings(root, id, { ...settings, config: nextConfig });
+      }
       sendJson(res, 200, { ok: true });
+    } else if (profile) {
+      const override = settings.profiles?.[profile] ?? {};
+      sendJson(res, 200, {
+        config: override,
+        base: settings.config ?? {},
+        effective: { ...(settings.config ?? {}), ...override },
+      });
     } else {
       sendJson(res, 200, { config: settings.config ?? {} });
     }

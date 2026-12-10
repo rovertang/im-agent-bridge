@@ -86,9 +86,26 @@ def upsert_memo(note: Path, key: str, moment: datetime, lines: list[str]) -> Non
     atomic_write(note, prefix + block)
 
 
-def capture(message: dict) -> dict:
+def resolve_paths(message: dict) -> tuple[Path, Path, Path, Path, Path]:
     config = message.get("config", {})
-    index = Path(config.get("index", Path.home() / "Capture" / "index.sqlite")).expanduser()
+    workspace = Path(message["workspace"]).expanduser() if message.get("workspace") else None
+    profile_dir = Path(message["profileDir"]).expanduser() if message.get("profileDir") else None
+    base = workspace or (Path.home() / "Capture")
+    bundle = config.get("layout", "flat") == "bundle"
+    default_text = (base / "memos") if (workspace and bundle) else (base / "Text")
+    default_clips = (base / "clips") if (workspace and bundle) else (base / "Clips")
+    default_media = base / ("media" if workspace else "Media")
+    default_state_root = (profile_dir / "capture-state") if profile_dir else base
+    text_dir = Path(config.get("textDir", default_text)).expanduser()
+    clips_dir = Path(config.get("clipsDir", default_clips)).expanduser()
+    media_dir = Path(config.get("mediaDir", default_media)).expanduser()
+    index = Path(config.get("index", default_state_root / "index.sqlite")).expanduser()
+    state = Path(config.get("stateDir", index.parent / "messages")).expanduser()
+    return text_dir, clips_dir, media_dir, index, state
+
+
+def capture(message: dict) -> dict:
+    _, _, _, index, _ = resolve_paths(message)
     index.parent.mkdir(parents=True, exist_ok=True)
     with open(index.parent / ".capture.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -99,12 +116,7 @@ def _capture(message: dict) -> dict:
     if message.get("protocolVersion") != 1:
         raise ValueError("Unsupported protocol")
     config = message.get("config", {})
-    base = Path.home() / "Capture"
-    text_dir = Path(config.get("textDir", base / "Text")).expanduser()
-    clips_dir = Path(config.get("clipsDir", base / "Clips")).expanduser()
-    media_dir = Path(config.get("mediaDir", base / "Media")).expanduser()
-    index = Path(config.get("index", base / "index.sqlite")).expanduser()
-    state = Path(config.get("stateDir", index.parent / "messages")).expanduser()
+    text_dir, clips_dir, media_dir, index, state = resolve_paths(message)
     key = hashlib.sha256(json.dumps([message["channel"], message["profile"],
                                     message["scope"], message["id"]]).encode()).hexdigest()
     receipt = state / (key + ".json")

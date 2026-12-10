@@ -308,6 +308,9 @@ class WeixinRunnerImpl implements WeixinRunner {
           await this.scriptTyping.get(message.scope)?.started;
           if (this.stopped) return;
           await this.port.send(message.scope, { kind: 'text', text }, { contextToken: route });
+        }, {
+          workspace: deps.runtime.profileConfig.workspaces.default ?? deps.runtime.appPaths.defaultWorkspaceDir,
+          profileDir: deps.runtime.appPaths.profileDir,
         });
       this.scriptReady = this.script.start();
       return;
