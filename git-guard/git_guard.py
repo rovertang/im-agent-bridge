@@ -2,7 +2,7 @@
 """Install and run a local Git commit and push guard."""
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import ipaddress
 import json
 import os
@@ -25,6 +25,9 @@ HOOKS = {
     "pre-push": "push",
 }
 MAX_BYTES = 16 * 1024 * 1024
+CACHE_VERSION = 1
+MAX_BATCH_FILES = 1000
+MAX_BATCH_BYTES = 64 * 1024 * 1024
 PRIVATE_DIR = Path.home() / ".config" / "git-guard"
 PRIVATE_WORDS = PRIVATE_DIR / "private.txt"
 EMAIL = re.compile(r"[\w.!#$%&'*+/=?^\x60{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}", re.I)
@@ -68,6 +71,10 @@ OPAQUE_SUFFIXES = frozenset("""
 .csv .tsv .parquet .ndjson .jsonl .har
 """.split())
 REVIEW_AS_TEXT = frozenset(".csv .tsv .ndjson .jsonl .har".split())
+REVIEWABLE_RULES = frozenset((
+    "私人绝对路径", "疑似直接写入的凭据", "Gitleaks 凭据",
+    "疑似中国大陆手机号", "邮箱待确认", "文件路径含邮箱待确认",
+))
 FILE_STEMS = frozenset((
     ".netrc", "_netrc", ".git-credentials", "id_rsa", "id_ed25519", "id_ecdsa",
     "id_dsa", "credentials.json", "secrets.json", "blocklist.txt",
@@ -79,6 +86,10 @@ OID = re.compile(rb"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 
 class GuardError(Exception):
     pass
+
+
+def sha256_hex(data):
+    return hashlib.sha256(data).hexdigest()
 
 
 def git(*arguments, data=None, optional=False):
@@ -156,6 +167,73 @@ def prerequisites():
     return scanner
 
 
+def scan_batch_with_gitleaks(executable, items, state):
+    """Scan a mapping of {key: utf8_bytes} with batched `gitleaks dir` calls.
+
+    Files are written under neutral names inside a private temporary directory and
+    scanned with `cwd=scan_dir` and target `.` so Gitleaks path allowlists never
+    bypass repository files regardless of their real path or extension.
+    """
+    if not items:
+        return set()
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith("GITLEAKS_")}
+    leaked = set()
+    entries = list(items.items())
+    offset = 0
+    while offset < len(entries):
+        chunk = []
+        chunk_bytes = 0
+        while offset < len(entries):
+            key, payload = entries[offset]
+            if chunk and (len(chunk) >= MAX_BATCH_FILES
+                          or chunk_bytes + len(payload) > MAX_BATCH_BYTES):
+                break
+            chunk.append((key, payload))
+            chunk_bytes += len(payload)
+            offset += 1
+        with tempfile.TemporaryDirectory(prefix="git-guard-") as root:
+            scan_dir = Path(root) / "scan"
+            scan_dir.mkdir(mode=0o700)
+            report_path = Path(root) / "report.json"
+            name_to_key = {}
+            for index, (key, payload) in enumerate(chunk):
+                name = f"{index:06d}.txt"
+                file_path = scan_dir / name
+                file_path.write_bytes(payload)
+                name_to_key[name] = key
+            result = subprocess.run(
+                [executable, "dir",
+                 "--config", str(state / "gitleaks-default.toml"),
+                 "--gitleaks-ignore-path", str(state / "empty.gitleaksignore"),
+                 "--ignore-gitleaks-allow", "--redact=100", "--no-banner",
+                 "--exit-code", "9", "--max-decode-depth", "2",
+                 "--report-format", "json", "--report-path", str(report_path),
+                 "."],
+                cwd=scan_dir, env=env, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, timeout=300, check=False,
+            )
+            if result.returncode == 0:
+                continue
+            if result.returncode != 9:
+                raise GuardError("Gitleaks 扫描失败。请检查安装状态与可执行文件版本。")
+            try:
+                findings = json.loads(report_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                raise GuardError("无法读取 Gitleaks 扫描报告。") from None
+            if not isinstance(findings, list) or not findings:
+                raise GuardError("Gitleaks 扫描返回了异常的空报告。")
+            for item in findings:
+                if not isinstance(item, dict) or not isinstance(item.get("File"), str):
+                    raise GuardError("Gitleaks 扫描报告格式异常。")
+                filename = item["File"].replace("\\", "/").rsplit("/", 1)[-1]
+                key = name_to_key.get(filename)
+                if key is None:
+                    raise GuardError("Gitleaks 扫描报告包含无法映射的条目。")
+                leaked.add(key)
+    return leaked
+
+
 def install(existing_hooks):
     scanner = prerequisites()
     if not existing_hooks:
@@ -173,7 +251,7 @@ def install(existing_hooks):
     hooks.mkdir(parents=True, exist_ok=True)
     write_atomic(state / "gitleaks-default.toml", b"[extend]\nuseDefault = true\n", 0o600)
     write_atomic(state / "empty.gitleaksignore", b"", 0o600)
-    if not scan_with_gitleaks(scanner, b"git guard baseline\n", state):
+    if scan_batch_with_gitleaks(scanner, {"baseline": b"git guard baseline\n"}, state):
         raise GuardError("Gitleaks 的基础测试返回了意外匹配。")
     if not PRIVATE_WORDS.exists():
         try:
@@ -187,22 +265,6 @@ def install(existing_hooks):
     for path, expected in wrappers.items():
         write_atomic(path, expected, 0o755)
     doctor(existing_hooks)
-
-
-def scan_with_gitleaks(executable, data, cwd):
-    env = {key: value for key, value in os.environ.items()
-           if not key.startswith("GITLEAKS_")}
-    result = subprocess.run(
-        [executable, "stdin", "--config", str(cwd / "gitleaks-default.toml"),
-         "--gitleaks-ignore-path", str(cwd / "empty.gitleaksignore"),
-         "--ignore-gitleaks-allow", "--redact=100", "--no-banner", "--exit-code", "9",
-         "--max-decode-depth", "2"],
-        input=data, cwd=cwd, env=env, stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL, timeout=90, check=False,
-    )
-    if result.returncode not in (0, 9):
-        raise GuardError("Gitleaks 扫描失败。请检查安装状态与可执行文件版本。")
-    return result.returncode == 0
 
 
 def doctor(existing_hooks):
@@ -220,7 +282,7 @@ def doctor(existing_hooks):
                 or path.read_bytes() != hook_script(program, args)):
             raise GuardError(f"{name} Hook 校验失败，请用安装时的 Python 检查。")
     guard = Scanner(state, False)
-    if not scan_with_gitleaks(guard.executable, b"git guard baseline\n", state):
+    if scan_batch_with_gitleaks(guard.executable, {"baseline": b"git guard baseline\n"}, state):
         raise GuardError("Gitleaks 的基础测试返回了意外匹配。")
     if existing_hooks:
         print("[git-guard] PASS 本地检查入口可运行。现有 Hook 的接入状态需实测。")
@@ -280,23 +342,128 @@ def sensitive_filename(path):
             or Path(name).suffix in {".pem", ".key", ".p12", ".pfx", ".kdbx", ".jks"})
 
 
+def batch_check_objects(kind, oids, size_error):
+    unique = list(dict.fromkeys(oids))
+    if not unique:
+        return {}
+    expected_kind = kind.encode("ascii")
+    payload = ("\n".join(unique) + "\n").encode("ascii")
+    raw = git("cat-file", "--batch-check=%(objecttype) %(objectsize)", data=payload)
+    lines = raw.splitlines()
+    if len(lines) != len(unique):
+        raise GuardError("检查 Git 对象大小失败。")
+    sizes = {}
+    for oid, line in zip(unique, lines):
+        parts = line.split(b" ")
+        if len(parts) != 2 or parts[0] != expected_kind:
+            raise GuardError("无法读取 Git 对象或对象类型异常。")
+        size = int(parts[1])
+        if size > MAX_BYTES:
+            raise GuardError(size_error)
+        sizes[oid] = size
+    return sizes
+
+
+def batch_read_objects(kind, oids):
+    unique = list(dict.fromkeys(oids))
+    if not unique:
+        return {}
+    expected_kind = kind.encode("ascii")
+    payload = ("\n".join(unique) + "\n").encode("ascii")
+    raw = git("cat-file", "--batch", data=payload)
+    objects = {}
+    pos = 0
+    for expected_oid in unique:
+        nl = raw.find(b"\n", pos)
+        if nl == -1:
+            raise GuardError("读取 Git 对象输出不完整。")
+        parts = raw[pos:nl].split(b" ")
+        if len(parts) != 3 or parts[0].decode("ascii") != expected_oid or parts[1] != expected_kind:
+            raise GuardError("读取 Git 对象失败。")
+        size = int(parts[2])
+        start = nl + 1
+        end = start + size
+        if end + 1 > len(raw) or raw[end:end + 1] != b"\n":
+            raise GuardError("读取 Git 对象内容长度异常。")
+        objects[expected_oid] = raw[start:end]
+        pos = end + 1
+    if pos != len(raw):
+        raise GuardError("读取 Git 对象存在多余输出。")
+    return objects
+
+
+def read_blob(oid):
+    batch_check_objects("blob", [oid], "遇到超过 16 MiB 的 Git 文件对象，请检查暂存列表或待发布历史。")
+    return batch_read_objects("blob", [oid])[oid]
+
+
+def read_object(kind, oid):
+    batch_check_objects(kind, [oid], "提交或标签对象超过 16 MiB。")
+    return batch_read_objects(kind, [oid])[oid]
+
+
+def group_oids_into_chunks(oids, sizes):
+    chunks = []
+    chunk = []
+    chunk_bytes = 0
+    for oid in oids:
+        size = sizes[oid]
+        if chunk and (len(chunk) >= MAX_BATCH_FILES or chunk_bytes + size > MAX_BATCH_BYTES):
+            chunks.append(chunk)
+            chunk = []
+            chunk_bytes = 0
+        chunk.append(oid)
+        chunk_bytes += size
+    if chunk:
+        chunks.append(chunk)
+    return chunks
+
+
+class BlobBatchReader:
+    def __init__(self, oids, sizes):
+        self.chunks = group_oids_into_chunks(oids, sizes)
+        self.oid_to_chunk = {}
+        for chunk_index, chunk in enumerate(self.chunks):
+            for oid in chunk:
+                self.oid_to_chunk[oid] = chunk_index
+        self.loaded_index = None
+        self.loaded_blobs = {}
+
+    def get(self, oid):
+        if oid in self.loaded_blobs:
+            return self.loaded_blobs[oid]
+        chunk_index = self.oid_to_chunk.get(oid)
+        if chunk_index is None:
+            return read_blob(oid)
+        if chunk_index != self.loaded_index:
+            self.loaded_blobs = batch_read_objects("blob", self.chunks[chunk_index])
+            self.loaded_index = chunk_index
+        return self.loaded_blobs[oid]
+
+
 class Scanner:
     def __init__(self, state, show_paths):
         self.state = state
         self.executable = os.fsdecode((state / "gitleaks-path").read_bytes())
         self.show_paths = show_paths
+        private_bytes = PRIVATE_WORDS.read_bytes()
         self.words = [normalize(line.strip()).casefold()
-                      for line in PRIVATE_WORDS.read_text(encoding="utf-8-sig").splitlines()
+                      for line in private_bytes.decode("utf-8-sig").splitlines()
                       if line.strip() and not line.lstrip().startswith("#")]
-        self.public_emails = set(
-            git("config", "--local", "--null", "--get-all", "git-guard.publicEmail", optional=True)
-            .decode("utf-8").strip("\x00").casefold().split("\x00")
-        )
+        raw_emails = git("config", "--local", "--null", "--get-all",
+                         "git-guard.publicEmail", optional=True)
+        self.public_emails = {
+            item.casefold()
+            for item in raw_emails.decode("utf-8").split("\x00")
+            if item
+        }
         review_path = state / "reviewed.jsonl"
         self.reviewed = set()
         if review_path.exists():
             with review_path.open(encoding="ascii") as stream:
                 for line in stream:
+                    if not line.strip():
+                        continue
                     path, oid = json.loads(line)
                     self.reviewed.add((path, oid))
         self.reviewed_findings = set()
@@ -304,19 +471,97 @@ class Scanner:
         if finding_path.exists():
             with finding_path.open(encoding="utf-8") as stream:
                 for line in stream:
+                    if not line.strip():
+                        continue
                     path, oid, rule, reason = json.loads(line)
                     if not OID.fullmatch(oid.encode("ascii")) or not reason.strip():
                         raise GuardError("Invalid reviewed finding record.")
                     self.reviewed_findings.add((path, oid, rule))
-        self.file_results = {}
-        self.path_results = {}
-        self.identity_results = {}
+        self.cache_path = state / "cache.json"
+        self.gitleaks_key, self.file_key = self._compute_cache_keys(private_bytes)
+        self.gitleaks_clean = set()
+        self.file_clean = set()
+        self.cache_dirty = False
+        self._load_cache()
+        self.seen_files = set()
+        self.path_cache = {}
+        self.identity_cache = {}
+        self.gitleaks_results = {}
+        self.pending_gitleaks = {}
+        self.pending_gitleaks_bytes = 0
+        self.pending_reports = []
         self.results = []
         self.files = 0
         self.commits = 0
 
+    def _compute_cache_keys(self, private_bytes):
+        try:
+            executable_path = Path(self.executable).resolve(strict=True)
+            stat = executable_path.stat()
+        except OSError:
+            raise GuardError("找不到已配置的 gitleaks，请重新运行 install 或 doctor。") from None
+        gitleaks_meta = {
+            "version": CACHE_VERSION,
+            "executable": str(executable_path),
+            "stat": [stat.st_size, stat.st_mtime_ns, stat.st_ino],
+            "config": sha256_hex((self.state / "gitleaks-default.toml").read_bytes()),
+            "ignore": sha256_hex((self.state / "empty.gitleaksignore").read_bytes()),
+            "flags": ["dir", "--ignore-gitleaks-allow", "--max-decode-depth=2"],
+        }
+        gitleaks_key = sha256_hex(json.dumps(gitleaks_meta, sort_keys=True).encode("utf-8"))
+        file_meta = {
+            "version": CACHE_VERSION,
+            "gitleaks_key": gitleaks_key,
+            "script": sha256_hex(Path(__file__).read_bytes()),
+            "private_words": sha256_hex(private_bytes),
+            "public_emails": sorted(self.public_emails),
+        }
+        file_key = sha256_hex(json.dumps(file_meta, sort_keys=True).encode("utf-8"))
+        return gitleaks_key, file_key
+
+    def _load_cache(self):
+        if not self.cache_path.is_file():
+            return
+        try:
+            data = json.loads(self.cache_path.read_text(encoding="ascii"))
+        except (OSError, ValueError):
+            return
+        if not isinstance(data, dict) or data.get("version") != CACHE_VERSION:
+            return
+        if (data.get("gitleaks_key") == self.gitleaks_key
+                and isinstance(data.get("gitleaks_clean"), list)):
+            self.gitleaks_clean = {
+                item for item in data["gitleaks_clean"] if isinstance(item, str)
+            }
+        if (data.get("file_key") == self.file_key
+                and isinstance(data.get("file_clean"), list)):
+            self.file_clean = {
+                tuple(item) for item in data["file_clean"]
+                if (isinstance(item, list) and len(item) == 3
+                    and all(isinstance(part, str) for part in item))
+            }
+
+    def save_cache(self):
+        if not self.cache_dirty:
+            return
+        payload = json.dumps({
+            "version": CACHE_VERSION,
+            "gitleaks_key": self.gitleaks_key,
+            "gitleaks_clean": sorted(self.gitleaks_clean),
+            "file_key": self.file_key,
+            "file_clean": [list(item) for item in sorted(self.file_clean)],
+        }, ensure_ascii=True, separators=(",", ":")).encode("ascii")
+        try:
+            write_atomic(self.cache_path, payload, 0o600)
+        except OSError:
+            pass
+        else:
+            self.cache_dirty = False
+
     def email_allowed(self, email):
-        return PUBLIC_EMAIL.fullmatch(email) or email.casefold() in self.public_emails
+        return bool(email) and (
+            bool(PUBLIC_EMAIL.fullmatch(email)) or email.casefold() in self.public_emails
+        )
 
     def text_rules(self, text):
         findings = {}
@@ -335,76 +580,145 @@ class Scanner:
                     findings.setdefault(rule, number)
         return findings
 
-    def text_findings(self, text):
-        findings = self.text_rules(text)
-        if not scan_with_gitleaks(self.executable, text.encode("utf-8", "replace"), self.state):
-            findings["Gitleaks 凭据"] = None
-        return findings
+    def queue_gitleaks(self, text):
+        encoded = text.encode("utf-8", "replace")
+        digest = sha256_hex(encoded)
+        if digest in self.gitleaks_clean:
+            self.gitleaks_results[digest] = False
+            return digest
+        if digest not in self.gitleaks_results and digest not in self.pending_gitleaks:
+            if (self.pending_gitleaks
+                    and (len(self.pending_gitleaks) >= MAX_BATCH_FILES
+                         or self.pending_gitleaks_bytes + len(encoded) > MAX_BATCH_BYTES)):
+                self.flush_gitleaks()
+            self.pending_gitleaks[digest] = encoded
+            self.pending_gitleaks_bytes += len(encoded)
+        return digest
+
+    def flush_gitleaks(self):
+        if not self.pending_gitleaks:
+            return
+        leaked = scan_batch_with_gitleaks(self.executable, self.pending_gitleaks, self.state)
+        for digest in self.pending_gitleaks:
+            failed = digest in leaked
+            self.gitleaks_results[digest] = failed
+            if not failed:
+                self.gitleaks_clean.add(digest)
+                self.cache_dirty = True
+        self.pending_gitleaks.clear()
+        self.pending_gitleaks_bytes = 0
 
     def report(self, location, findings):
         for rule, line in findings.items():
             suffix = f" 第 {line} 行" if line is not None else ""
             self.results.append(f"{location}{suffix} / {rule}")
 
+    def queue_direct(self, location, findings):
+        self.pending_reports.append(("direct", location, findings))
+
     def scan_text(self, location, text):
-        self.report(location, self.text_findings(text))
+        self.pending_reports.append(("text", location, self.text_rules(text),
+                                     self.queue_gitleaks(text)))
 
-    def scan_snapshot(self, records, prefix):
-        pending = []
-        seen = set(self.file_results)
-        for index, (path, oid, mode) in enumerate(records, 1):
-            key = (path, oid, mode)
-            if key in seen:
-                continue
-            seen.add(key)
-            location = f"{prefix} 文件 #{index}"
-            if self.show_paths:
-                location += " " + json.dumps(path, ensure_ascii=False)
-            pending.append((key, location))
-        if not pending:
-            return
-        # Independent files can be scanned concurrently; collect in Git order.
-        with ThreadPoolExecutor(max_workers=min(4, len(pending))) as executor:
-            futures = [executor.submit(self.inspect_file, *key) for key, _ in pending]
-            for (key, location), future in zip(pending, futures):
-                findings = future.result()
-                self.file_results[key] = findings
-                self.files += 1
-                self.report(location, findings)
+    def format_file_location(self, prefix, index, path):
+        location = f"{prefix} 文件 #{index}"
+        if self.show_paths:
+            location += " " + json.dumps(path, ensure_ascii=False)
+        return location
 
-    def inspect_file(self, path, oid, mode):
-        findings = {}
+    def queue_file(self, location, path, oid, mode, blob_reader):
+        key = (path, oid, mode)
+        base_findings = {}
         if sensitive_filename(path) or path.casefold().endswith("/.config/git-guard/private.txt"):
-            findings["敏感文件名"] = None
-        if path not in self.path_results:
-            self.path_results[path] = self.text_findings(path)
-        for rule in self.path_results[path]:
-            findings[f"文件路径含{rule}"] = None
+            base_findings["敏感文件名"] = None
+        if path not in self.path_cache:
+            self.path_cache[path] = (self.text_rules(path), self.queue_gitleaks(path))
+        path_rules, path_digest = self.path_cache[path]
+        for rule in path_rules:
+            base_findings[f"文件路径含{rule}"] = None
         if mode == "160000":
-            findings["Git 子模块需要单独审计"] = None
-            return findings
-        data = read_blob(oid)
+            base_findings["Git 子模块需要单独审计"] = None
+            self.pending_reports.append(("file", location, key, base_findings, path_digest, None))
+            return
+        data = blob_reader.get(oid)
         text = decode_text(data)
         suffix = Path(path).suffix.casefold()
         opaque = suffix in OPAQUE_SUFFIXES or text is None
         if data.startswith(LFS_HEADER):
-            findings["Git LFS 对象需要独立门禁"] = None
-        if opaque and (path, oid) not in self.reviewed:
-            findings["附件或导出文件需要本地复核"] = None
+            base_findings["Git LFS 对象需要独立门禁"] = None
+        if opaque:
+            base_findings["附件或导出文件需要本地复核"] = None
+        content_digest = None
         if text is not None and (not opaque or suffix in REVIEW_AS_TEXT or mode == "120000"):
-            findings.update(self.text_findings(text))
-        # A manual false-positive review applies only to the exact file version
-        # and named rule. Private-word, sensitive-name and object checks remain mandatory.
-        reviewable = {
-            "私人绝对路径", "疑似直接写入的凭据", "Gitleaks 凭据",
-            "疑似中国大陆手机号", "邮箱待确认", "文件路径含邮箱待确认",
-        }
-        for rule in reviewable.intersection(findings):
-            if (path, oid, rule) in self.reviewed_findings:
-                del findings[rule]
-        return findings
+            base_findings.update(self.text_rules(text))
+            content_digest = self.queue_gitleaks(text)
+        self.pending_reports.append(
+            ("file", location, key, base_findings, path_digest, content_digest)
+        )
+
+    def scan_snapshot(self, records, prefix):
+        uncached = []
+        needed_oids = []
+        for index, (path, oid, mode) in enumerate(records, 1):
+            key = (path, oid, mode)
+            if key in self.seen_files:
+                continue
+            self.seen_files.add(key)
+            self.files += 1
+            if key in self.file_clean:
+                continue
+            location = self.format_file_location(prefix, index, path)
+            uncached.append((location, path, oid, mode))
+            if mode != "160000":
+                needed_oids.append(oid)
+        if not uncached:
+            return
+        sizes = batch_check_objects(
+            "blob", needed_oids,
+            "遇到超过 16 MiB 的 Git 文件对象，请检查暂存列表或待发布历史。",
+        )
+        blob_reader = BlobBatchReader(list(sizes), sizes)
+        for location, path, oid, mode in uncached:
+            self.queue_file(location, path, oid, mode, blob_reader)
+
+    def _resolve_pending(self):
+        self.flush_gitleaks()
+        for entry in self.pending_reports:
+            kind = entry[0]
+            if kind == "direct":
+                _, location, findings = entry
+                self.report(location, findings)
+            elif kind == "text":
+                _, location, rules_findings, digest = entry
+                findings = dict(rules_findings)
+                if self.gitleaks_results.get(digest, True):
+                    findings["Gitleaks 凭据"] = None
+                self.report(location, findings)
+            else:
+                _, location, key, base_findings, path_digest, content_digest = entry
+                path, oid, _mode = key
+                findings = dict(base_findings)
+                if path_digest is not None and self.gitleaks_results.get(path_digest, True):
+                    findings["文件路径含Gitleaks 凭据"] = None
+                if content_digest is not None and self.gitleaks_results.get(content_digest, True):
+                    findings["Gitleaks 凭据"] = None
+                if not findings:
+                    self.file_clean.add(key)
+                    self.cache_dirty = True
+                else:
+                    if "附件或导出文件需要本地复核" in findings and (path, oid) in self.reviewed:
+                        del findings["附件或导出文件需要本地复核"]
+                    # A manual false-positive review applies only to the exact file version
+                    # and named rule. Private-word, sensitive-name and object checks remain mandatory.
+                    for rule in REVIEWABLE_RULES.intersection(findings):
+                        if (path, oid, rule) in self.reviewed_findings:
+                            del findings[rule]
+                self.report(location, findings)
+        self.pending_reports.clear()
 
     def finish(self, scope):
+        self._resolve_pending()
+        self.save_cache()
         summary = f"{scope}，扫描 {self.files} 个文件版本，{self.commits} 个提交"
         if not self.results:
             print(f"[git-guard] PASS {summary}", file=sys.stderr)
@@ -415,12 +729,6 @@ class Scanner:
         if len(self.results) > 40:
             print("  其余命中已省略。", file=sys.stderr)
         return False
-
-
-def read_blob(oid):
-    if int(git("cat-file", "-s", oid)) > MAX_BYTES:
-        raise GuardError("遇到超过 16 MiB 的 Git 文件对象，请检查暂存列表或待发布历史。")
-    return git("cat-file", "blob", oid)
 
 
 def raw_records(raw):
@@ -447,15 +755,19 @@ def scan_staged(scanner, identity):
 def scan_identity(scanner, label, value):
     matched = re.search(r"^(.+) <([^<>]*)> \d+ [+-]\d{4}\s*$", value)
     if not matched:
-        scanner.report(label, {"无法读取 Git 身份": None})
+        scanner.queue_direct(label, {"无法读取 Git 身份": None})
         return
     name, email = matched.groups()
     identity = f"{name} <{email}>"
-    if identity not in scanner.identity_results:
-        scanner.identity_results[identity] = scanner.text_findings(identity)
-    scanner.report(label, scanner.identity_results[identity])
+    if identity not in scanner.identity_cache:
+        scanner.identity_cache[identity] = (
+            scanner.text_rules(identity),
+            scanner.queue_gitleaks(identity),
+        )
+    rules_findings, digest = scanner.identity_cache[identity]
+    scanner.pending_reports.append(("text", label, rules_findings, digest))
     if not EMAIL.fullmatch(email) and not scanner.email_allowed(email):
-        scanner.report(label, {"提交邮箱待确认": None})
+        scanner.queue_direct(label, {"提交邮箱待确认": None})
 
 
 def scan_message(scanner, path):
@@ -511,31 +823,41 @@ def review_file(scanner, filename, revision):
     print("[git-guard] 已记录指定附件版本的人工复核。")
 
 
-def read_object(kind, oid):
-    if int(git("cat-file", "-s", oid)) > MAX_BYTES:
-        raise GuardError("提交或标签对象超过 16 MiB。")
-    return git("cat-file", kind, oid)
-
-
-def scan_commit(scanner, oid):
-    location = f"提交 {oid[:12]}"
-    header, _separator, message = read_object("commit", oid).partition(b"\n\n")
-    parents = []
-    for line in header.splitlines():
-        key, _separator, value = line.partition(b" ")
-        if key == b"parent":
-            parents.append(value.decode("ascii"))
-        if key in (b"author", b"committer"):
-            scan_identity(scanner, f"{location} {key.decode()}", value.decode("utf-8", "replace"))
-    text = decode_text(message)
-    if text is None:
-        raise GuardError("遇到无法读取的历史提交说明。")
-    scanner.scan_text(f"{location} 说明", text)
-    revision = [parents[0], oid] if parents else ["--root", oid]
-    records = raw_records(git("diff-tree", "--no-commit-id", "-r", "--raw", "-z",
-                              "--no-abbrev", "--no-renames", "--diff-filter=AMT", *revision))
-    scanner.scan_snapshot(records, location)
-    scanner.commits += 1
+def batch_diff_trees(commits, parents_by_commit):
+    records_by_commit = {oid: [] for oid in commits}
+    if not commits:
+        return records_by_commit
+    lines = [
+        f"{oid} {parents_by_commit[oid][0]}" if parents_by_commit[oid] else oid
+        for oid in commits
+    ]
+    raw = git(
+        "diff-tree", "--stdin", "--root", "-r", "--raw", "-z",
+        "--no-abbrev", "--no-renames", "--diff-filter=AMT",
+        data=("\n".join(lines) + "\n").encode("ascii"),
+    )
+    items = raw.split(b"\x00")
+    offset = 0
+    current = None
+    while offset < len(items):
+        token = items[offset]
+        if not token:
+            offset += 1
+            continue
+        if token.startswith(b":"):
+            if current is None or offset + 1 >= len(items):
+                raise GuardError("解析 Git 提交差异输出失败。")
+            _oldmode, mode, _oldoid, oid, _status = token[1:].split()
+            path = os.fsdecode(items[offset + 1])
+            records_by_commit[current].append((path, oid.decode("ascii"), mode.decode("ascii")))
+            offset += 2
+        else:
+            commit_oid = token.split(b" ", 1)[0].decode("ascii")
+            if commit_oid not in records_by_commit:
+                raise GuardError("解析 Git 提交差异输出失败。")
+            current = commit_oid
+            offset += 1
+    return records_by_commit
 
 
 def peel_target(scanner, target):
@@ -573,15 +895,73 @@ def scan_history(scanner, targets):
             raise GuardError("仓库使用了 grafts，历史需要单独审计。")
         tips = sorted({peel_target(scanner, target) for target in targets})
         revisions = ("\n".join(tips) + "\n").encode("ascii")
-        for oid in git("rev-list", "--topo-order", "--reverse", "--stdin", data=revisions).splitlines():
-            scan_commit(scanner, oid.decode("ascii"))
+        commit_oids = [
+            line.decode("ascii")
+            for line in git("rev-list", "--topo-order", "--reverse", "--stdin",
+                            data=revisions).splitlines()
+        ]
+        commit_sizes = batch_check_objects("commit", commit_oids, "提交或标签对象超过 16 MiB。")
+        commit_meta = {}
+        parents_by_commit = {}
+        for chunk in group_oids_into_chunks(commit_oids, commit_sizes):
+            raw_commits = batch_read_objects("commit", chunk)
+            for oid in chunk:
+                header, _separator, message = raw_commits[oid].partition(b"\n\n")
+                parents = []
+                identities = []
+                for line in header.splitlines():
+                    key, _separator, value = line.partition(b" ")
+                    if key == b"parent":
+                        parents.append(value.decode("ascii"))
+                    if key in (b"author", b"committer"):
+                        identities.append((key.decode("ascii"), value.decode("utf-8", "replace")))
+                text = decode_text(message)
+                if text is None:
+                    raise GuardError("遇到无法读取的历史提交说明。")
+                parents_by_commit[oid] = parents
+                commit_meta[oid] = (identities, text)
+        records_by_commit = batch_diff_trees(commit_oids, parents_by_commit)
+        commit_work = []
+        needed_oids = []
+        for oid in commit_oids:
+            location = f"提交 {oid[:12]}"
+            uncached = []
+            for index, (path, blob_oid, mode) in enumerate(records_by_commit[oid], 1):
+                key = (path, blob_oid, mode)
+                if key in scanner.seen_files:
+                    continue
+                scanner.seen_files.add(key)
+                scanner.files += 1
+                if key in scanner.file_clean:
+                    continue
+                file_location = scanner.format_file_location(location, index, path)
+                uncached.append((file_location, path, blob_oid, mode))
+                if mode != "160000":
+                    needed_oids.append(blob_oid)
+            commit_work.append((oid, location, uncached))
+        blob_sizes = batch_check_objects(
+            "blob", needed_oids,
+            "遇到超过 16 MiB 的 Git 文件对象，请检查暂存列表或待发布历史。",
+        )
+        blob_reader = BlobBatchReader(list(blob_sizes), blob_sizes)
+        for oid, location, uncached in commit_work:
+            identities, text = commit_meta[oid]
+            for role, value in identities:
+                scan_identity(scanner, f"{location} {role}", value)
+            scanner.scan_text(f"{location} 说明", text)
+            for file_location, path, blob_oid, mode in uncached:
+                scanner.queue_file(file_location, path, blob_oid, mode, blob_reader)
+            scanner.commits += 1
     return scanner.finish("推送历史")
 
 
 def scan_push(scanner):
     targets = []
     for line in sys.stdin.buffer:
-        _local, oid, remote, _old = line.rstrip(b"\n").split(b" ")
+        stripped = line.rstrip(b"\r\n")
+        if not stripped:
+            continue
+        _local, oid, remote, _old = stripped.split(b" ")
         if not OID.fullmatch(oid):
             raise GuardError("无法读取待推送引用。")
         if oid.strip(b"0"):

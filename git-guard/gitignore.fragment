@@ -4,3 +4,6 @@
 !.env.example
 !.env.sample
 !.env.template
+
+# 根目录的 AGENTS.md 仅供本机使用时，可启用下一行。
+# /AGENTS.md
