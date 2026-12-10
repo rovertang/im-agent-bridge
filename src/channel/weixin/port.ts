@@ -147,7 +147,7 @@ export interface WeixinTypingHandle {
 export interface WeixinChannelPort extends ChannelPort {
   readonly kind: 'weixin';
   /** Show a typing indicator for `conversationId` until `stop()` is called. */
-  startTyping(conversationId: string): Promise<WeixinTypingHandle>;
+  startTyping(conversationId: string, timeoutMs?: number): Promise<WeixinTypingHandle>;
 }
 
 /** Fresh idempotency key for one outbound message. `client_id` is a string. */
@@ -291,17 +291,18 @@ class WeixinChannelPortImpl implements WeixinChannelPort {
     throw new ChannelUnsupportedError('weixin', 'reactions');
   }
 
-  async startTyping(conversationId: string): Promise<WeixinTypingHandle> {
-    const ticket = await this.resolveTypingTicket(conversationId);
+  async startTyping(conversationId: string, timeoutMs?: number): Promise<WeixinTypingHandle> {
+    const ticket = await this.resolveTypingTicket(conversationId, timeoutMs);
     if (!ticket) {
       throw new Error(`weixin: typing ticket unavailable for conversation ${conversationId}`);
     }
-    await this.sendTypingStatus(conversationId, ticket, TypingStatus.TYPING);
+    await this.sendTypingStatus(conversationId, ticket, TypingStatus.TYPING, timeoutMs);
 
+    let heartbeat: Promise<void> | undefined;
     const timer = setInterval(() => {
-      void this.sendTypingStatus(conversationId, ticket, TypingStatus.TYPING).catch(
-        () => undefined,
-      );
+      heartbeat ??= this.sendTypingStatus(conversationId, ticket, TypingStatus.TYPING, timeoutMs)
+        .catch(() => undefined)
+        .finally(() => { heartbeat = undefined; });
     }, TYPING_HEARTBEAT_MS);
     timer.unref();
 
@@ -311,8 +312,9 @@ class WeixinChannelPortImpl implements WeixinChannelPort {
         if (stopped) return;
         stopped = true;
         clearInterval(timer);
+        await heartbeat;
         try {
-          await this.sendTypingStatus(conversationId, ticket, TypingStatus.CANCEL);
+          await this.sendTypingStatus(conversationId, ticket, TypingStatus.CANCEL, timeoutMs);
         } catch {
           // Best effort: a failed cancel must never fail the caller's run.
         }
@@ -363,13 +365,14 @@ class WeixinChannelPortImpl implements WeixinChannelPort {
   }
 
   /** `typing_ticket` is stable per WeChat user, so cache it per conversation. */
-  private async resolveTypingTicket(conversationId: string): Promise<string | undefined> {
+  private async resolveTypingTicket(conversationId: string, timeoutMs?: number): Promise<string | undefined> {
     const cached = this.typingTickets.get(conversationId);
     if (cached) return cached;
     const response = await getConfig({
       baseUrl: this.baseUrl,
       token: this.account.token,
       ilinkUserId: conversationId,
+      timeoutMs,
     });
     const ticket = response.typing_ticket?.trim();
     if (ticket) this.typingTickets.set(conversationId, ticket);
@@ -380,10 +383,12 @@ class WeixinChannelPortImpl implements WeixinChannelPort {
     conversationId: string,
     typingTicket: string,
     status: number,
+    timeoutMs?: number,
   ): Promise<void> {
     await sendTyping({
       baseUrl: this.baseUrl,
       token: this.account.token,
+      timeoutMs,
       body: {
         ilink_user_id: conversationId,
         typing_ticket: typingTicket,

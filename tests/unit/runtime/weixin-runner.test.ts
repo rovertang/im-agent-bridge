@@ -195,6 +195,7 @@ interface Harness {
 
 async function makeHarness(options: {
   scriptMode?: boolean;
+  scriptArgs?: string[];
   scripts?: AgentScript[];
   agentKind?: 'dsh' | 'codex';
   ownerId?: string;
@@ -222,7 +223,7 @@ async function makeHarness(options: {
   profileConfig.workspaces.default = await realpath(workspace);
   if (options.scriptMode) profileConfig.handler = {
     kind: 'script', executable: process.execPath,
-    args: ['-e', 'let s="";process.stdin.on("data",c=>s+=c);process.stdin.on("end",()=>console.log(JSON.stringify({status:"ok",reply:JSON.parse(s).text})))'],
+    args: options.scriptArgs ?? ['-e', 'let s="";process.stdin.on("data",c=>s+=c);process.stdin.on("end",()=>console.log(JSON.stringify({status:"ok",reply:JSON.parse(s).text})))'],
   };
 
   const runtime: ProfileRuntime = {
@@ -880,4 +881,60 @@ it('routes script messages without initializing an agent and keeps the access ga
   expect(port.sent).toHaveLength(1);
   expect(port.textAt(0)).toBe('  original  ');
   expect(port.sent[0]?.opts?.contextToken).toBe('ctx-1');
+  expect(port.typingStarts).toEqual(['owner-1']);
+  expect(port.typingStops).toEqual(['owner-1']);
+});
+
+it('keeps Script-mode typing active through the last queued receipt in the same chat', async () => {
+  const { runner, port } = await makeHarness({ scriptMode: true });
+  const firstReply = deferred();
+  const secondReply = deferred();
+  const send = port.send.bind(port);
+  vi.spyOn(port, 'send').mockImplementation(async (peer, payload, opts) => {
+    const result = await send(peer, payload, opts);
+    await (port.sent.length === 1 ? firstReply.promise : secondReply.promise);
+    return result;
+  });
+
+  try {
+    await runner.handleInbound(inbound('owner-1', 'first'));
+    await waitFor(() => port.sent.length === 1);
+    expect(port.typingStarts).toEqual(['owner-1']);
+    expect(port.typingStops).toEqual([]);
+
+    await runner.handleInbound(inbound('owner-1', 'second'));
+    firstReply.resolve();
+    await waitFor(() => port.sent.length === 2);
+    expect(port.typingStarts).toEqual(['owner-1']);
+    expect(port.typingStops).toEqual([]);
+  } finally {
+    firstReply.resolve();
+    secondReply.resolve();
+  }
+
+  await runner.whenIdle();
+  expect(port.typingStops).toEqual(['owner-1']);
+});
+
+it('clears Script-mode typing after a failed script and a failed receipt', async () => {
+  const { runner, port } = await makeHarness({ scriptMode: true, scriptArgs: ['-e', 'process.exit(1)'] });
+  const send = vi.spyOn(port, 'send').mockRejectedValue(new Error('send failed'));
+
+  await runner.handleInbound(inbound('owner-1', 'example'));
+  await runner.whenIdle();
+
+  expect(send).toHaveBeenCalledOnce();
+  expect(send.mock.calls[0]?.[1]).toEqual({ kind: 'text', text: '处理失败，任务已保留，可由管理员重试。' });
+  expect(port.typingStarts).toEqual(['owner-1']);
+  expect(port.typingStops).toEqual(['owner-1']);
+});
+
+it('still sends the Script-mode receipt when typing is unavailable', async () => {
+  const { runner, port } = await makeHarness({ scriptMode: true });
+  vi.spyOn(port, 'startTyping').mockRejectedValue(new Error('typing ticket unavailable'));
+
+  await runner.handleInbound(inbound('owner-1', 'record this'));
+  await runner.whenIdle();
+
+  expect(port.textAt(0)).toBe('record this');
 });

@@ -83,6 +83,15 @@ interface CollectedRun {
 
 type TypingHandle = Awaited<ReturnType<WeixinChannelPort['startTyping']>>;
 
+interface ScriptTyping {
+  pending: number;
+  started: Promise<TypingHandle | undefined>;
+  stopping?: Promise<void>;
+}
+
+// Typing should only add a short wait to a fast Script-mode receipt.
+const WEIXIN_SCRIPT_TYPING_TIMEOUT_MS = 1_500;
+
 const COMMAND_HELP = [
   '微信桥接可用命令：',
   '/new 或 /reset  开始新会话',
@@ -261,6 +270,7 @@ class WeixinRunnerImpl implements WeixinRunner {
   private readonly agent!: AgentAdapter;
   private script?: ScriptDispatcher;
   private scriptReady?: Promise<void>;
+  private readonly scriptTyping = new Map<string, ScriptTyping>();
   private readonly capability: AgentCapability;
   private readonly executor!: RunExecutor;
   private readonly startedAt: number;
@@ -294,7 +304,11 @@ class WeixinRunnerImpl implements WeixinRunner {
     if (handler?.kind === 'script') {
       this.script = new ScriptDispatcher(deps.runtime.appPaths.rootDir,
         join(deps.runtime.appPaths.profileDir, 'script-jobs'), handler,
-        async (message, route, text) => { await this.port.send(message.scope, { kind: 'text', text }, { contextToken: route }); });
+        async (message, route, text) => {
+          await this.scriptTyping.get(message.scope)?.started;
+          if (this.stopped) return;
+          await this.port.send(message.scope, { kind: 'text', text }, { contextToken: route });
+        });
       this.scriptReady = this.script.start();
       return;
     }
@@ -325,18 +339,25 @@ class WeixinRunnerImpl implements WeixinRunner {
     }
     if (this.script) {
       await this.scriptReady;
-      const attachments = await weixinAttachments(msg, this.runtime.appPaths.mediaDir, this.runtime.profileConfig.attachments);
+      if (this.stopped) throw new Error('Weixin runner stopped');
+      const finishTyping = this.beginScriptTyping(msg.peer);
+      let queued = false;
       try {
-        await this.script.accept({
-          protocolVersion: 1, channel: 'weixin', profile: this.runtime.profile,
-          id: msg.message.message_id ?? '', scope: msg.peer, receivedAt: msg.receivedAt,
-          sentAt: msg.message.create_time_ms,
-          text: (msg.message.item_list ?? []).map(i => i.text_item?.text ?? '').filter(Boolean).join('\n'),
-          quote: (msg.message.item_list ?? []).map(i => i.ref_msg?.message_item?.text_item?.text ?? i.ref_msg?.title ?? '').filter(Boolean).join('\n'),
-          attachments,
-        }, msg.contextToken);
+        const attachments = await weixinAttachments(msg, this.runtime.appPaths.mediaDir, this.runtime.profileConfig.attachments);
+        try {
+          queued = await this.script.accept({
+            protocolVersion: 1, channel: 'weixin', profile: this.runtime.profile,
+            id: msg.message.message_id ?? '', scope: msg.peer, receivedAt: msg.receivedAt,
+            sentAt: msg.message.create_time_ms,
+            text: (msg.message.item_list ?? []).map(i => i.text_item?.text ?? '').filter(Boolean).join('\n'),
+            quote: (msg.message.item_list ?? []).map(i => i.ref_msg?.message_item?.text_item?.text ?? i.ref_msg?.title ?? '').filter(Boolean).join('\n'),
+            attachments,
+          }, msg.contextToken, finishTyping);
+        } finally {
+          await Promise.all(attachments.map(a => a.path ? removeTemporaryMedia(a.path, { force: true }) : Promise.resolve()));
+        }
       } finally {
-        await Promise.all(attachments.map(a => 'path' in a && a.path ? removeTemporaryMedia(a.path, { force: true }) : Promise.resolve()));
+        if (!queued) await finishTyping();
       }
       return;
     }
@@ -411,6 +432,7 @@ class WeixinRunnerImpl implements WeixinRunner {
     this.stopped = true;
     await this.scriptReady?.catch(() => undefined);
     await this.script?.stop();
+    await Promise.all([...this.scriptTyping].map(([peer, typing]) => this.stopScriptTyping(peer, typing)));
     const current = this.current;
     if (current) {
       await current.stop().catch((err) => {
@@ -752,9 +774,32 @@ class WeixinRunnerImpl implements WeixinRunner {
     }
   }
 
-  private async startTyping(peer: string): Promise<TypingHandle | undefined> {
+  private beginScriptTyping(peer: string): () => Promise<void> {
+    let typing = this.scriptTyping.get(peer);
+    if (!typing || typing.stopping) {
+      // A previous CANCEL must finish before a new indicator can take over.
+      const started = Promise.resolve(typing?.stopping).then(() =>
+        this.stopped ? undefined : this.startTyping(peer, WEIXIN_SCRIPT_TYPING_TIMEOUT_MS),
+      );
+      typing = { pending: 0, started };
+      this.scriptTyping.set(peer, typing);
+    }
+    const active = typing;
+    active.pending++;
+    return async () => {
+      if (--active.pending === 0) await this.stopScriptTyping(peer, active);
+    };
+  }
+
+  private async stopScriptTyping(peer: string, typing: ScriptTyping): Promise<void> {
+    typing.stopping ??= typing.started.then((handle) => this.stopTyping(handle));
+    await typing.stopping;
+    if (this.scriptTyping.get(peer) === typing) this.scriptTyping.delete(peer);
+  }
+
+  private async startTyping(peer: string, timeoutMs?: number): Promise<TypingHandle | undefined> {
     try {
-      return await this.port.startTyping(peer);
+      return await this.port.startTyping(peer, timeoutMs);
     } catch (err) {
       // Typing is cosmetic: a missing ticket must never block the reply.
       log.warn('weixin', 'typing-start-failed', { err: errorMessage(err) });

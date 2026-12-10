@@ -37,19 +37,20 @@ export class ScriptDispatcher {
     }
   }
 
-  async accept(message: ScriptMessage, route = ''): Promise<void> {
+  /** Return whether this call queued a job and took ownership of its cleanup. */
+  async accept(message: ScriptMessage, route = '', onFinished?: () => Promise<void>): Promise<boolean> {
     if (this.stopped) throw new Error('Script dispatcher stopped');
     const key = createHash('sha256').update(JSON.stringify([message.channel, message.profile, message.scope, message.id])).digest('hex');
     const file = key + '.json';
-    if (this.queued.has(file)) return;
+    if (this.queued.has(file)) return false;
     const path = join(this.directory, file);
     try {
       await stat(path);
-      return;
+      return false;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
     }
-    if (this.queued.has(file)) return;
+    if (this.queued.has(file)) return false;
     this.queued.add(file);
     try {
       const attachments = await Promise.all(message.attachments.map(async (attachment, index) => {
@@ -60,18 +61,19 @@ export class ScriptDispatcher {
       }));
       const job = { message: { ...message, attachments }, route };
       await writeFileAtomic(path, JSON.stringify(job));
-      this.schedule(file, job);
+      this.schedule(file, job, onFinished);
+      return true;
     } catch (err) {
       this.queued.delete(file);
       throw err;
     }
   }
 
-  private schedule(file: string, job: Job): void {
+  private schedule(file: string, job: Job, onFinished?: () => Promise<void>): void {
     this.queued.add(file);
     this.tail = this.tail.then(async () => {
-      if (this.stopped) return;
       try {
+        if (this.stopped) return;
         const command = job.message.text.trim();
         let result: ScriptResult;
         if (command === '/help' || command === '/status') {
@@ -92,12 +94,14 @@ export class ScriptDispatcher {
         await this.reply(job.message, job.route, '处理失败，任务已保留，可由管理员重试。').catch(() => undefined);
       } finally {
         this.queued.delete(file);
+        await onFinished?.();
       }
     }).catch(() => undefined);
   }
 
   private async execute(message: ScriptMessage): Promise<ScriptResult> {
     const entry = await resolveScript(this.root, this.handler);
+    if (this.stopped) throw new Error('Script dispatcher stopped');
     return new Promise((resolve, reject) => {
       const child = spawn(entry.executable, entry.args, {
         cwd: entry.cwd, shell: false, stdio: ['pipe', 'pipe', 'ignore'],

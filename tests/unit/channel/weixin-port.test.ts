@@ -295,6 +295,29 @@ describe('WeixinChannelPort.startTyping', () => {
     expect(typingStatuses(server.calls)).toHaveLength(4);
   });
 
+  it('finishes an in-flight heartbeat before sending the cancel status', async () => {
+    vi.useFakeTimers();
+    let finishHeartbeat!: () => void;
+    const heartbeat = new Promise<void>((resolve) => { finishHeartbeat = resolve; });
+    let typingRequests = 0;
+    const { calls } = installFetchMock((call) => {
+      if (call.url.pathname === '/ilink/bot/getconfig') return jsonResponse({ typing_ticket: 'ticket-1' });
+      if (call.url.pathname === '/ilink/bot/sendtyping') {
+        return ++typingRequests === 2 ? heartbeat.then(() => jsonResponse({})) : jsonResponse({});
+      }
+      return unexpected(call);
+    });
+
+    const handle = await createWeixinChannelPort(ACCOUNT).startTyping(CONVERSATION);
+    await vi.advanceTimersByTimeAsync(8_000);
+    const stopping = handle.stop();
+    expect(typingStatuses(calls)).toEqual([1, 1]);
+
+    finishHeartbeat();
+    await stopping;
+    expect(typingStatuses(calls)).toEqual([1, 1, 2]);
+  });
+
   it('caches the typing ticket per conversation', async () => {
     vi.useFakeTimers();
     const server = installTypingServer();
