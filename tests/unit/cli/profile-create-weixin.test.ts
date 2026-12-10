@@ -2,7 +2,7 @@ import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { runProfileCreate } from '../../../src/cli/commands/profile';
+import { runProfileCreate, runProfileList } from '../../../src/cli/commands/profile';
 import { resolveAppPaths } from '../../../src/config/app-paths';
 import { profileChannelKind } from '../../../src/config/profile-schema';
 import { loadRootConfig } from '../../../src/config/profile-store';
@@ -51,6 +51,18 @@ describe('profile create --channel weixin', () => {
     // A managed workspace is still provisioned for the agent to run in.
     const workspace = await realpath(resolveAppPaths({ rootDir: root, profile: 'wx' }).defaultWorkspaceDir);
     expect(profile?.workspaces.default).toBe(workspace);
+    // Profile state dir is created immediately so profile discovery/list succeeds.
+    await expect(runProfileList({ rootDir: root })).resolves.toBeUndefined();
+  });
+
+  it('provisions separate workspaces and state dirs for multiple weixin profiles', async () => {
+    const root = await makeRoot();
+    await runProfileCreate('wx', { rootDir: root, agent: 'claude', channel: 'weixin' });
+    await runProfileCreate('wx-alt', { rootDir: root, agent: 'claude', channel: 'weixin' });
+
+    const loaded = await loadRootConfig(join(root, 'config.json'));
+    expect(loaded?.profiles.wx?.workspaces.default).not.toBe(loaded?.profiles['wx-alt']?.workspaces.default);
+    await expect(runProfileList({ rootDir: root })).resolves.toBeUndefined();
   });
 
   it('supports --agent dsh for a weixin profile', async () => {

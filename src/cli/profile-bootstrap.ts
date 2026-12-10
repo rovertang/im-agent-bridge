@@ -48,8 +48,11 @@ export async function createBootstrapProfileConfig(
       default: workspace,
     };
   }
-  if (input.profileDir && profile.codex?.inheritCodexHome === false) {
-    await mkdir(join(input.profileDir, 'codex-home'), { recursive: true });
+  if (input.profileDir) {
+    await mkdir(input.profileDir, { recursive: true, mode: 0o700 });
+    if (profile.codex?.inheritCodexHome === false) {
+      await mkdir(join(input.profileDir, 'codex-home'), { recursive: true });
+    }
   }
   return profile;
 }

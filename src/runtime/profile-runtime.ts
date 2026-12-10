@@ -317,6 +317,7 @@ async function createWeixinRuntimeProfileConfig(input: {
   defaultWorkspace: string;
   profileDir: string;
 }): Promise<ProfileConfig> {
+  await mkdir(input.profileDir, { recursive: true, mode: 0o700 });
   const workspace = input.workspace
     ? await resolveBootstrapWorkspace(input.workspace)
     : await ensureManagedWorkspace(input.defaultWorkspace);
