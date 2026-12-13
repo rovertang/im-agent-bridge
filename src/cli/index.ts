@@ -10,6 +10,7 @@ import {
   runSecretsRemove,
   runSecretsSet,
 } from './commands/secrets';
+import { registerScheduleCommands } from './commands/schedule';
 import {
   runProfileCreate,
   runProfileExport,
@@ -85,6 +86,7 @@ const profile = program
   .command('profile')
   .description('Manage local bridge profiles');
 registerPluginCommands(program, profile);
+registerScheduleCommands(program);
 
 profile
   .command('list')
