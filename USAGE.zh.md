@@ -121,6 +121,7 @@ startWeixinTransport()
 - `ret/errcode = -14` 视为 **token 失效**：状态变 `token-expired`，循环终止，日志出现 `transport-stopped`，
   只能重新 `weixin login`。
 - 每条入站消息带一个 `context_token`，回复时原样回传，用于会话关联。
+- 同一对端 600ms 内的连续文本合并成一次运行（从首条起最多等 2s）；`/new`、`/stop` 等命令不参与合并，立即处理。
 
 **出站（append-only）**
 
@@ -138,7 +139,7 @@ typing 只是观感信号，取不到 ticket 或发送失败只记 warning，不
 `<quoted_message id="…" from="user|bot">…</quoted_message>` 拼在消息前。缓存未命中时退回客户端内联文本，
 再没有就写"内容不可用"。
 
-**轮次计数与软提示**：每条被受理的用户消息计数 +1，按"账号|对端"持久化到
+**轮次计数与软提示**：每条被受理的**消息批次**（合并后的一次运行）计数 +1，按"账号|对端"持久化到
 `<profileDir>/weixin/turns.json`，`/new`、`/reset` 清零。阈值是常量 `WEIXIN_MAX_SESSION_TURNS = 50`：
 
 - 达到 25 轮（`ceil(50/2)`）时在回复末尾**一次性**追加"当前会话较长，如需重新开始可发送 /new"；
@@ -555,11 +556,8 @@ lark-channel-bridge profile export wx --include-secrets --yes   # 连同敏感�
 | `/stop` | 中断当前正在执行的那次运行 |
 | `/status` | agent / 模型 / cwd / 会话有无 / 是否运行中 / 轮次 / 运行时长 |
 
-不在表内的命令（含 `/cd`、`/ws`、`/config`、`/resume`、`/invite`）回复：
-
-```text
-未知命令。发送 /help 查看可用命令；直接输入文字可与 DSH 对话。
-```
+不在表内的命令（含 `/cd`、`/ws`、`/config`、`/resume`、`/invite`）不再回复"未知命令"，而是**当作普通文本
+交给 Agent**——和飞书一致；这样工作区的 `AGENTS.md` 可以自己定义 `/记账` 之类的口令。代价是拼错的命令也会变成 prompt。
 
 其他行为：
 
@@ -568,8 +566,8 @@ lark-channel-bridge profile export wx --include-secrets --yes   # 连同敏感�
 - **进度提示**：运行开始后第 8 秒和第 20 秒各发一条 `⏳ 仍在执行（已 Ns，已调用工具 M 次）`，最多两条，
   结束不撤回（微信没有撤回接口）。
 - **typing**：运行期间显示"正在输入"，4s 心跳；**结尾页脚**：`— 耗时 Xs · 工具 N 次`。
-- **排队**：没有飞书那样的 600ms 合并窗口；运行中收到的每条消息各自排队、**串行**执行，长任务期间连发多条
-  会依次处理。
+- **合并与排队**：同一对端 600ms 内的连续文本会合并成**一次**运行（和飞书一致，长文/分段口述不再触发多次回复）；
+  运行中收到的消息仍各自排队、**串行**执行。`/stop`、`/help` 等命令不受合并影响，立即处理；`/new` 会丢弃尚未合并的文本。
 - **出站预算**：单次运行最多 5 条出站消息（进度 + 终稿 + 错误），超出丢弃并记
   `run-outbound-budget-exhausted`；超长回复按 4000 字符分片（分片不计入该预算）。
 - **轮次软提示**：见 §2.3（25 轮提示一次、50 轮起每条提示），不阻断。
@@ -609,8 +607,9 @@ CLI 子命令（`kf`）：
 
 ### 5.4 默认 workspace 规则
 
-1. profile 的 `workspaces.default` 是唯一权威：创建时传 `--workspace <path>` 则记录该目录 realpath（必须已
-   存在）；不传则自动创建 `~/.lark-channel-workspaces/<profile>/default`（0700）。
+1. profile 的 `workspaces.default` 是唯一权威：创建时传 `--workspace <path>` 则记录该目录 realpath
+   （目录不存在会自动创建）；不传则自动创建 `~/.lark-channel-workspaces/<profile>/default`（0700）。
+   两种方式都会写入一份起始 `AGENTS.md`（claude 后端另加 `CLAUDE.md`，内容为一行 AGENTS.md 导入），已存在则不覆盖。
 2. 校验规则：必须是存在的目录，不能是文件系统根、Home 根、用户目录根、系统目录、临时目录根、
    `~/Desktop`、`~/Downloads` 这类过宽位置。
 3. 运行时 cwd 解析顺序：`workspaces.json` 中该 scope 的 cwd → `workspaces.default`。
@@ -683,6 +682,47 @@ CLI 子命令（`kf`）：
 
 DSH 特有：`dsh --profile headless` 没有附件参数，飞书下载的附件只能以**本地路径**写进 prompt，由 agent
 自己用工具读取；不存在原生图片通道。
+
+### 5.7 用工作区 + AGENTS.md 做定制（推荐）
+
+bridge 不内置业务逻辑。所有"记账、想法、待办、项目"之类的定制，都写在 profile 的工作区里：
+
+- `<workspace>/AGENTS.md` 是约定：触发词、处理步骤、产物路径、禁止事项。
+- 每个业务可以有自己的子目录和子 `AGENTS.md`（例如 `ledger/AGENTS.md`、`ideas/AGENTS.md`），
+  根文件只负责"什么话去哪个域"。
+- 改完**下一条消息就生效**（每次运行都是新的 agent 进程）；如果后端续接了旧会话导致没刷新，发 `/new` 开新会话。
+- 会话（`/new`）会清空上下文，**文件不会**；需要跨会话记住的东西必须落盘，并在约定里让 agent 每次先读最新文件。
+
+`profile create` 会自动写入一份起始模板，形如：
+
+```text
+<workspace>/
+  AGENTS.md          # 起始约定：草稿 → 确认 → 落盘、相对路径回执
+  CLAUDE.md          # 仅 claude 后端：一行 AGENTS.md 导入
+```
+
+模板要点（可自行改写）：
+
+1. **先复述**：把要写的内容讲清楚（日期、金额、方向、标题……）。
+2. **等确认**：只有用户明确回「确认 / 落盘 / 可以」才写正式文件。
+3. **先草稿**：长内容或不确定时先写 `inbox/`，确认后再并入正式文件。
+4. **回执用相对路径**：例如「已保存到 `ledger/2026-12.md`」，不要输出绝对路径。
+5. **禁止**：未确认就写正式文件、覆盖已有记录、编造金额日期。
+
+两个注意事项：
+
+- **AGENTS.md 是约定，不是契约。** 它能大幅提高"按规矩来"的概率，但不能保证 agent 一定不提前落盘；
+  真要硬保证，得在桥接层加确认闸门（当前未实现）。留好 `inbox/` 草稿目录，误写可以回滚。
+- **输出格式**由 bridge 的系统提示兜底：微信会降级为纯文本、单条约 4000 字符；飞书可用 Markdown 和卡片。
+  不要在工作区的 AGENTS.md 里再写一遍渠道差异。
+
+各后端的约定文件名：
+
+| agentKind | 读取的文件 | `profile create` 生成 |
+|---|---|---|
+| `dsh` | `AGENTS.md` | `AGENTS.md` |
+| `codex` | `AGENTS.md` | `AGENTS.md` |
+| `claude` | `CLAUDE.md`（Claude Code 不读 AGENTS.md） | `CLAUDE.md`（导入 `AGENTS.md`）+ `AGENTS.md` |
 
 ## 6. 常见问题与排错
 
