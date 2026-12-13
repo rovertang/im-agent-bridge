@@ -724,6 +724,35 @@ bridge 不内置业务逻辑。所有"记账、想法、待办、项目"之类�
 | `codex` | `AGENTS.md` | `AGENTS.md` |
 | `claude` | `CLAUDE.md`（Claude Code 不读 AGENTS.md） | `CLAUDE.md`（导入 `AGENTS.md`）+ `AGENTS.md` |
 
+### 5.8 定时任务
+
+定时任务是**每条 profile 自己的**：在哪个通道创建，就回到哪个通道执行，不跨 profile、不跨通道。
+用聊天说就行——"以后每天 9 点把昨天的账整理一下""每周日晚上 8 点回顾本周想法"——agent 会把它写成
+cron 并调用 bridge CLI 创建；也可以直接在终端操作。
+
+```bash
+lark-channel-bridge schedule add --profile wx-alt \
+  --cron "0 20 * * 0" --prompt "回顾本周的想法，整理成 notes/YYYY-MM-DD_周回顾.md" \
+  --title "周回顾"
+lark-channel-bridge schedule list --profile wx-alt
+lark-channel-bridge schedule remove <id> --profile wx-alt
+lark-channel-bridge schedule disable|enable <id> --profile wx-alt
+```
+
+- **时间**：5 段 cron（分 时 日 月 周），本机时区。`0 9 * * *` 每天 9 点；`0 20 * * 0` 每周日 20 点；
+  `0 */2 * * *` 每 2 小时；`0 18 * * 1-5` 工作日 18 点。
+- **一个 profile 多个任务**：最多 50 条；`list` 会显示下次运行时间和上次运行时间。
+- **执行方式**：到点后**排队**进该会话现有的串行队列，复用当前会话，**不新开会话、不打断正在进行的运行**。
+  如果到点时正在和用户对话，任务会等这一轮结束再跑。
+- **prompt 要自包含**：到点时没有用户在旁边，不能反问、不能等确认；规则、路径、产物位置都写清楚。
+- **只触发一次**：同一分钟不会重复触发，重启也不会补跑停机期间错过的任务。
+- **存储**：`<profileDir>/schedules.json`（0600，可读可改，改完 20 秒内生效）与
+  `<profileDir>/schedule-state.json`（上次运行时间）。
+- **当前接入范围**：微信 iLink 已接入；Lark 通道的调度器尚未接入（`schedule add` 在 Lark profile 上需要
+  `--scope <chatId>`，但运行侧还没接）。
+- **微信推送的限制**：定时回复复用最近一次会话的 `context_token`。如果很久没和 bot 说过话，平台可能拒绝
+  主动发送（日志里会有发送失败），此时产物仍应落盘——把"执行"和"送达"当成两件事。
+
 ## 6. 常见问题与排错
 
 **6.1 微信不再回复，日志出现 `-14` / `token expired`**
