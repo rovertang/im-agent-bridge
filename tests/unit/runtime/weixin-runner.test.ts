@@ -18,6 +18,7 @@ import {
   type WeixinTypingHandle,
 } from '../../../src/channel/weixin';
 import { resolveAppPaths } from '../../../src/config/app-paths';
+import { ScheduleStore, schedulesFileFor } from '../../../src/schedule/store';
 import { createDefaultProfileConfig } from '../../../src/config/profile-schema';
 import type { ProfileRuntime } from '../../../src/runtime/profile-runtime';
 import {
@@ -203,6 +204,7 @@ async function makeHarness(options: {
   progressDelaysMs?: readonly number[];
   maxSessionTurns?: number;
   mergeDebounceMs?: number;
+  scheduleTickMs?: number;
 } = {}): Promise<Harness> {
   const root = await mkdtemp(join(tmpdir(), 'bridge-weixin-runner-'));
   roots.push(root);
@@ -247,6 +249,7 @@ async function makeHarness(options: {
       : {}),
     // Keep runs immediate in tests unless a test wants the real merge window.
     mergeDebounceMs: options.mergeDebounceMs ?? 5,
+    scheduleTickMs: options.scheduleTickMs ?? 3_600_000,
   });
   runners.push(runner);
   return { runner, port, agent, runtime, appPaths };
@@ -988,4 +991,45 @@ it('still sends the Script-mode receipt when typing is unavailable', async () =>
   await runner.whenIdle();
 
   expect(port.textAt(0)).toBe('record this');
+});
+
+describe('weixin runner schedules', () => {
+  it('runs a due schedule in the same conversation and reuses its session', async () => {
+    const { runner, port, agent, appPaths } = await makeHarness({
+      scheduleTickMs: 5,
+      scripts: [
+        {
+          events: [
+            { type: 'system', sessionId: 'sess-sched' },
+            { type: 'final_text', content: 'first reply' },
+            doneEvent,
+          ],
+        },
+        { events: [{ type: 'final_text', content: 'scheduled report' }, doneEvent] },
+      ],
+    });
+
+    // A normal turn establishes the session and the reply context token.
+    await runner.handleInbound(inbound('owner-1', 'hello'));
+    await runner.whenIdle();
+    expect(agent.runs).toHaveLength(1);
+
+    const store = new ScheduleStore(schedulesFileFor(appPaths.profileDir));
+    await store.load();
+    await store.add({
+      cron: '* * * * *',
+      prompt: '整理今天的账目',
+      scope: 'wx:dm:owner-1',
+      title: '每日账目',
+    });
+
+    await runner.ready?.();
+    await runner.whenIdle();
+
+    expect(agent.runs).toHaveLength(2);
+    expect(agent.runs[1]?.prompt).toContain('[定时任务');
+    expect(agent.runs[1]?.prompt).toContain('整理今天的账目');
+    expect(agent.runs[1]?.sessionId).toBe('sess-sched');
+    expect(port.textAt(1)).toContain('scheduled report');
+  });
 });

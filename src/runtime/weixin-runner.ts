@@ -34,6 +34,9 @@ import { writeFileAtomic } from '../platform/atomic-write';
 import { SessionCatalog } from '../session/catalog';
 import { SessionStore } from '../session/store';
 import { WorkspaceStore } from '../workspace/store';
+import { scheduleRunEnv } from '../schedule/context';
+import { Scheduler } from '../schedule/scheduler';
+import { ScheduleStore, schedulesFileFor, type ScheduleEntry } from '../schedule/store';
 import { createRuntimeAgent } from './agent-runtime';
 import type { ProfileRuntime } from './profile-runtime';
 import { RunExecutor, type RunExecution } from './run-executor';
@@ -57,6 +60,8 @@ export interface WeixinRunnerDeps {
   mergeDebounceMs?: number;
   /** Upper bound on how long the first message of a burst may wait (ms). */
   mergeMaxWaitMs?: number;
+  /** Scheduler tick interval (ms); tests use a small value. */
+  scheduleTickMs?: number;
 }
 
 export interface WeixinRunner {
@@ -284,6 +289,20 @@ export function weixinDmScope(peer: string): string {
   return `wx:dm:${peer}`;
 }
 
+/** Inverse of {@link weixinDmScope}; undefined for any other scope namespace. */
+export function weixinPeerFromScope(scope: string): string | undefined {
+  const prefix = 'wx:dm:';
+  if (!scope.startsWith(prefix)) return undefined;
+  const peer = scope.slice(prefix.length);
+  return peer || undefined;
+}
+
+/** Prompt prefix that tells the agent this run was triggered by a schedule. */
+export function schedulePrompt(entry: ScheduleEntry): string {
+  const label = entry.title ? `${entry.title}（${entry.id}）` : entry.id;
+  return `[定时任务 ${label}]\n${entry.prompt}\n\n（这是按计划自动触发的任务，不是用户刚发来的消息。请直接执行并汇报结果；如果缺少信息，按工作区约定里的默认做法处理，不要反问用户或等待确认。）`;
+}
+
 export function createWeixinRunner(deps: WeixinRunnerDeps): WeixinRunner {
   return new WeixinRunnerImpl(deps);
 }
@@ -314,6 +333,10 @@ class WeixinRunnerImpl implements WeixinRunner {
   private readonly pendingMerges = new Map<string, PendingMerge>();
   /** Serialises merge flushes so a flush can never race the run tail. */
   private mergeTail: Promise<void> = Promise.resolve();
+  private readonly scheduler?: Scheduler;
+  private schedulerReady?: Promise<void>;
+  /** Latest context token per peer, used for proactive scheduled replies. */
+  private readonly lastContextTokens = new Map<string, string>();
   private quotesReady: Promise<void> | undefined;
   private turnsReady: Promise<void> | undefined;
   /** Peers that already received the one-shot "long conversation" hint. */
@@ -362,9 +385,19 @@ class WeixinRunnerImpl implements WeixinRunner {
       activeRuns: new ActiveRuns(),
       now: this.now,
     });
+    this.scheduler = new Scheduler({
+      store: new ScheduleStore(schedulesFileFor(deps.runtime.appPaths.profileDir)),
+      now: this.now,
+      enqueue: (entry) => this.enqueueScheduled(entry),
+      ...(deps.scheduleTickMs !== undefined ? { tickMs: deps.scheduleTickMs } : {}),
+    });
   }
 
-  async ready(): Promise<void> { await this.scriptReady; }
+  async ready(): Promise<void> {
+    await this.scriptReady;
+    this.schedulerReady ??= this.scheduler?.start() ?? Promise.resolve();
+    await this.schedulerReady;
+  }
 
   async handleInbound(msg: WeixinInboundMessage): Promise<void> {
     if (this.stopped) return;
@@ -373,6 +406,7 @@ class WeixinRunnerImpl implements WeixinRunner {
       log.info('weixin', 'inbound-denied', { peerFingerprint: fingerprint(msg.peer) });
       return;
     }
+    if (msg.contextToken) this.lastContextTokens.set(msg.peer, msg.contextToken);
     if (this.script) {
       await this.scriptReady;
       if (this.stopped) throw new Error('Weixin runner stopped');
@@ -542,6 +576,7 @@ class WeixinRunnerImpl implements WeixinRunner {
     for (const peer of [...this.pendingMerges.keys()]) {
       this.dropPendingMerge(peer, 'shutdown');
     }
+    await this.scheduler?.stop();
     await this.scriptReady?.catch(() => undefined);
     await this.script?.stop();
     await Promise.all([...this.scriptTyping].map(([peer, typing]) => this.stopScriptTyping(peer, typing)));
@@ -678,6 +713,41 @@ class WeixinRunnerImpl implements WeixinRunner {
   }
 
   /**
+   * Enqueue one scheduled prompt into its conversation.
+   *
+   * The run is appended to the serial tail, so it waits behind an active user
+   * run instead of interrupting it, and it reuses the conversation's session —
+   * a schedule never opens a new session or a new channel.
+   */
+  private async enqueueScheduled(entry: ScheduleEntry): Promise<void> {
+    if (this.stopped) return;
+    const peer = weixinPeerFromScope(entry.scope);
+    if (!peer) {
+      log.warn('weixin', 'schedule-scope-unsupported', { scope: entry.scope });
+      return;
+    }
+    const access = this.accessFor(peer);
+    if (!access) {
+      log.warn('weixin', 'schedule-access-denied', { scope: entry.scope });
+      return;
+    }
+    const at = this.now();
+    const contextToken = this.lastContextTokens.get(peer);
+    const msg: WeixinInboundMessage = {
+      message: {
+        message_id: `schedule-${entry.id}-${at}`,
+        from_user_id: peer,
+        message_type: 1,
+        item_list: [],
+      },
+      peer,
+      ...(contextToken ? { contextToken } : {}),
+      receivedAt: at,
+    };
+    this.scheduleRun(msg, schedulePrompt(entry), access, 0);
+  }
+
+  /**
    * Queue a run without making the transport wait for it. The previous tail
    * settles first (serial runs), and every rejection is observed here so a
    * failed run can never surface as an unhandled rejection.
@@ -727,6 +797,7 @@ class WeixinRunnerImpl implements WeixinRunner {
         workspaces,
         executor: this.executor,
         now: this.now(),
+        env: scheduleRunEnv({ profile: this.runtime.profile, scope: scopeId }),
         observability: {
           profile: this.runtime.profile,
           agent: this.agent.id,
