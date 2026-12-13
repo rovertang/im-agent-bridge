@@ -13,6 +13,7 @@ import {
 import {
   runProfileCreate,
   runProfileExport,
+  runProfileInitWorkspace,
   runProfileList,
   runProfileRemove,
   runProfileUse,
@@ -112,6 +113,13 @@ profile
     tenant?: string;
   }) => {
     await runProfileCreate(name, opts);
+  });
+
+profile
+  .command('init-workspace <name>')
+  .description('Write the starter AGENTS.md into this profile workspace (never overwrites)')
+  .action(async (name: string) => {
+    await runProfileInitWorkspace(name);
   });
 
 profile

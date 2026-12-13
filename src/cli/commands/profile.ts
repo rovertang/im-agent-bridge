@@ -179,6 +179,32 @@ export async function runProfileCreate(
   console.log(`已创建 profile: ${name}`);
 }
 
+/**
+ * Seed the starter AGENTS.md (and CLAUDE.md for claude) into an existing
+ * profile's workspace without touching files that are already there. Profiles
+ * created before the scaffold existed, or whose workspace was switched by
+ * hand, can be brought in line with one command.
+ */
+export async function runProfileInitWorkspace(
+  name: string,
+  opts: ProfileCommandOptions = {},
+): Promise<void> {
+  const configFile = resolveAppPaths({ rootDir: opts.rootDir ?? paths.rootDir }).configFile;
+  const root = await loadRootConfig(configFile);
+  const profile = root?.profiles[name];
+  if (!profile) throw new Error(`profile not found: ${name}`);
+  const workspace = profile.workspaces?.default;
+  if (!workspace) {
+    throw new Error(`profile ${name} has no workspaces.default; set one before seeding`);
+  }
+  const scaffold = await scaffoldWorkspace(workspace, profile.agentKind);
+  if (scaffold.created.length === 0) {
+    console.log(`工作区已包含约定文件，未改动：${workspace}`);
+    return;
+  }
+  console.log(`已初始化工作区 ${scaffold.workspace}（${scaffold.created.join('、')}）`);
+}
+
 export async function runProfileUse(
   name: string,
   opts: ProfileCommandOptions = {},
