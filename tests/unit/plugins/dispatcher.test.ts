@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
@@ -36,6 +36,10 @@ describe('script mode', () => {
       await dispatcher.whenIdle();
       expect(reply).toHaveBeenCalledTimes(1);
       expect(reply).toHaveBeenCalledWith(message, '', message.text);
+      const [storedFile] = await readdir(dir);
+      const stored = JSON.parse(await readFile(join(dir, storedFile!), 'utf8'));
+      expect(stored.message).toBeUndefined();
+      expect(stored.result.status).toBe('ok');
       await dispatcher.stop();
       const restarted = new ScriptDispatcher(dir, dir, handler, reply);
       await restarted.start();
@@ -43,6 +47,28 @@ describe('script mode', () => {
       await restarted.whenIdle();
       expect(reply).toHaveBeenCalledTimes(1);
       await restarted.stop();
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
+  it('prunes completed job markers after the retention window', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'script-test-'));
+    try {
+      const file = join(dir, 'done.json');
+      const media = join(dir, 'done-0.media');
+      await writeFile(media, 'payload');
+      await writeFile(file, JSON.stringify({
+        message: { ...message, attachments: [{ kind: 'file', name: 'x', path: media }] },
+        result: { status: 'partial', reply: 'partial' },
+      }));
+      const old = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
+      await utimes(file, old, old);
+      await utimes(media, old, old);
+      const dispatcher = new ScriptDispatcher(dir, dir, {
+        kind: 'script', executable: process.execPath, args: ['-e', 'process.exit(0)'],
+      }, async () => {});
+      await dispatcher.start();
+      await dispatcher.stop();
+      expect(await readdir(dir)).toEqual([]);
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
 

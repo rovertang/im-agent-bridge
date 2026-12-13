@@ -14,6 +14,9 @@ interface Job {
   failed?: boolean;
 }
 
+/** Completed or failed jobs are useful for retry/debugging for a short time. */
+const JOB_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+
 export interface ScriptContext {
   workspace?: string;
   profileDir?: string;
@@ -38,8 +41,21 @@ export class ScriptDispatcher {
     await mkdir(this.directory, { recursive: true, mode: 0o700 });
     for (const file of await readdir(this.directory)) {
       if (!file.endsWith('.json')) continue;
-      const job = JSON.parse(await readFile(join(this.directory, file), 'utf8')) as Job;
-      if (!job.result && !job.failed) this.schedule(file, job);
+      const path = join(this.directory, file);
+      const job = JSON.parse(await readFile(path, 'utf8')) as Job;
+      if (job.result || job.failed) {
+        // Retain a short audit/retry window, then remove message content.
+        const info = await stat(path).catch(() => undefined);
+        if (info && Date.now() - info.mtimeMs > JOB_RETENTION_MS) {
+          const attachments = job.message?.attachments ?? [];
+          await Promise.all(attachments
+            .filter(attachment => attachment.path)
+            .map(attachment => rm(attachment.path!, { force: true }).catch(() => undefined)));
+          await rm(path, { force: true });
+        }
+        continue;
+      }
+      this.schedule(file, job);
     }
   }
 
@@ -88,9 +104,14 @@ export class ScriptDispatcher {
           result = await this.execute(job.message);
         }
         if (this.stopped) return;
-        await writeFileAtomic(join(this.directory, file), JSON.stringify({ ...job, result }));
+        const path = join(this.directory, file);
         if (result.status === 'ok') {
           await Promise.all(job.message.attachments.filter(a => a.path).map(a => rm(a.path!, { force: true })));
+          // Keep only the completion marker for dedupe. Do not leave the message
+          // text, attachment paths or reply route on disk after a successful save.
+          await writeFileAtomic(path, JSON.stringify({ result, completedAt: Date.now() }));
+        } else {
+          await writeFileAtomic(path, JSON.stringify({ ...job, result }));
         }
         await this.reply(job.message, job.route, result.reply).catch(() => log.warn('script', 'reply-failed', { file }));
       } catch (err) {
