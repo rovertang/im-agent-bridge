@@ -1,7 +1,7 @@
 import { normalizeHandler } from '../../plugins/protocol';
 import { removeProfilePluginOverrides, resolveScript } from '../../plugins/store';
 import { existsSync } from 'node:fs';
-import { rm } from 'node:fs/promises';
+import { mkdir, rm } from 'node:fs/promises';
 import { resolveAppPaths } from '../../config/app-paths';
 import { paths } from '../../config/paths';
 import {
@@ -24,6 +24,7 @@ import { writeFileAtomic } from '../../platform/atomic-write';
 import { acquireProfileRuntimeLock, checkRuntimeLock } from '../../runtime/locks';
 import { readAndPrune } from '../../runtime/registry';
 import { listAllProfiles } from '../../runtime/profile-discovery';
+import { scaffoldWorkspace } from '../workspace-scaffold';
 import {
   normalizeProfileChannelOption,
   resolveProfileRuntime,
@@ -144,7 +145,10 @@ export async function runProfileCreate(
 
     const handler = opts.plugin ? normalizeHandler({ kind: 'script', plugin: opts.plugin }) : undefined;
     if (handler?.kind === 'script') await resolveScript(rootDir, handler);
-    await resolveProfileRuntime({
+    // A workspace given on the command line does not have to exist yet: create
+    // it first, because resolveProfileRuntime only accepts existing directories.
+    if (opts.workspace) await mkdir(opts.workspace, { recursive: true, mode: 0o700 });
+    const runtime = await resolveProfileRuntime({
       config: configFile,
       profile: name,
       agent: handler ? 'claude' : opts.agent,
@@ -160,6 +164,16 @@ export async function runProfileCreate(
       if (!created?.profiles[name]) throw new Error('Profile creation failed');
       created.profiles[name]!.handler = handler;
       await saveRootConfig(created, configFile);
+    } else if (runtime.profileConfig.workspaces.default) {
+      // Seed AGENTS.md (and CLAUDE.md for claude) so the profile can be
+      // customised from chat without touching bridge code.
+      const scaffold = await scaffoldWorkspace(
+        runtime.profileConfig.workspaces.default,
+        runtime.profileConfig.agentKind,
+      );
+      if (scaffold.created.length > 0) {
+        console.log(`已初始化工作区 ${scaffold.workspace}（${scaffold.created.join('、')}）`);
+      }
     }
   });
   console.log(`已创建 profile: ${name}`);

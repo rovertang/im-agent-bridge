@@ -6,6 +6,7 @@ import { runProfileCreate, runProfileList } from '../../../src/cli/commands/prof
 import { resolveAppPaths } from '../../../src/config/app-paths';
 import { profileChannelKind } from '../../../src/config/profile-schema';
 import { loadRootConfig } from '../../../src/config/profile-store';
+import { WORKSPACE_CLAUDE_IMPORT } from '../../../src/cli/workspace-scaffold';
 import { writeVersionExecutable } from '../../helpers/fake-executable';
 
 const wizard = vi.hoisted(() => ({ runRegistrationWizard: vi.fn() }));
@@ -53,6 +54,27 @@ describe('profile create --channel weixin', () => {
     expect(profile?.workspaces.default).toBe(workspace);
     // Profile state dir is created immediately so profile discovery/list succeeds.
     await expect(runProfileList({ rootDir: root })).resolves.toBeUndefined();
+
+    // The workspace carries a starter contract; claude also gets its import file.
+    await expect(readFile(join(workspace, 'AGENTS.md'), 'utf8')).resolves.toContain('工作区约定');
+    await expect(readFile(join(workspace, 'CLAUDE.md'), 'utf8')).resolves.toBe(WORKSPACE_CLAUDE_IMPORT);
+  });
+
+  it('creates a missing --workspace and seeds the starter contract', async () => {
+    const root = await makeRoot();
+    const workspace = join(root, 'custom-workspace');
+
+    await runProfileCreate('wx-custom', {
+      rootDir: root,
+      agent: 'claude',
+      channel: 'weixin',
+      workspace,
+    });
+
+    const loaded = await loadRootConfig(join(root, 'config.json'));
+    expect(loaded?.profiles['wx-custom']?.workspaces.default).toBe(await realpath(workspace));
+    await expect(readFile(join(workspace, 'AGENTS.md'), 'utf8')).resolves.toContain('记账');
+    await expect(readFile(join(workspace, 'CLAUDE.md'), 'utf8')).resolves.toBe(WORKSPACE_CLAUDE_IMPORT);
   });
 
   it('provisions separate workspaces and state dirs for multiple weixin profiles', async () => {
@@ -83,6 +105,12 @@ describe('profile create --channel weixin', () => {
     expect(profile?.accounts).toBeUndefined();
     expect(profile?.agentKind).toBe('dsh');
     expect(profile?.dsh?.binaryPath).toBe(await realpath(dsh));
+
+    const workspace = profile!.workspaces.default!;
+    await expect(readFile(join(workspace, 'AGENTS.md'), 'utf8')).resolves.toContain('工作区约定');
+    await expect(readFile(join(workspace, 'CLAUDE.md'), 'utf8')).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
   });
 
   it('rejects an unknown --channel value before touching config', async () => {
