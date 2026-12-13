@@ -50,6 +50,13 @@ export interface WeixinRunnerDeps {
   progressDelaysMs?: readonly number[];
   /** User↔bot rounds allowed per conversation before new DSH runs are blocked. */
   maxSessionTurns?: number;
+  /**
+   * Merge consecutive text messages from one peer into a single run when they
+   * arrive within this window (ms). Commands (`/stop`, ...) stay immediate.
+   */
+  mergeDebounceMs?: number;
+  /** Upper bound on how long the first message of a burst may wait (ms). */
+  mergeMaxWaitMs?: number;
 }
 
 export interface WeixinRunner {
@@ -89,6 +96,16 @@ interface ScriptTyping {
   stopping?: Promise<void>;
 }
 
+/** Text from one peer waiting out the merge window before it becomes a run. */
+interface PendingMerge {
+  parts: Array<{ text: string; quoted?: string }>;
+  /** Latest message of the burst; its context token is the one to answer with. */
+  msg: WeixinInboundMessage;
+  access: AccessDecision;
+  firstAt: number;
+  timer: NodeJS.Timeout;
+}
+
 // Typing should only add a short wait to a fast Script-mode receipt.
 const WEIXIN_SCRIPT_TYPING_TIMEOUT_MS = 1_500;
 
@@ -98,10 +115,18 @@ const COMMAND_HELP = [
   '/stop           停止当前运行',
   '/status         查看当前状态',
   '/help           查看本帮助',
-  '直接发送文字即可与 Agent 对话。',
+  '直接发送文字即可与 Agent 对话；不认识的 /命令 也会交给 Agent。',
 ].join('\n');
 
-const USAGE_HINT = '未知命令。发送 /help 查看可用命令；直接输入文字可与 Agent 对话。';
+/**
+ * Consecutive DMs from one peer inside this window are merged into one run.
+ * Matches the Feishu intake debounce (600 ms) so a multi-paragraph thought
+ * arrives as one prompt instead of one run per message.
+ */
+export const WEIXIN_MERGE_DEBOUNCE_MS = 600;
+
+/** Cap so a steady stream of short messages cannot postpone the run forever. */
+export const WEIXIN_MERGE_MAX_WAIT_MS = 2_000;
 
 const TEXT_ONLY_HINT = '目前只支持文本消息，图片/文件将在后续版本支持。';
 
@@ -283,6 +308,12 @@ class WeixinRunnerImpl implements WeixinRunner {
   private readonly turns: WeixinTurnCounter;
   private readonly progressDelaysMs: readonly number[];
   private readonly maxSessionTurns: number;
+  private readonly mergeDebounceMs: number;
+  private readonly mergeMaxWaitMs: number;
+  /** Per-peer buffered text and its debounce timer. */
+  private readonly pendingMerges = new Map<string, PendingMerge>();
+  /** Serialises merge flushes so a flush can never race the run tail. */
+  private mergeTail: Promise<void> = Promise.resolve();
   private quotesReady: Promise<void> | undefined;
   private turnsReady: Promise<void> | undefined;
   /** Peers that already received the one-shot "long conversation" hint. */
@@ -295,6 +326,8 @@ class WeixinRunnerImpl implements WeixinRunner {
     this.startedAt = this.now();
     this.maxSessionTurns = Math.max(1, deps.maxSessionTurns ?? WEIXIN_MAX_SESSION_TURNS);
     this.progressDelaysMs = deps.progressDelaysMs ?? WEIXIN_PROGRESS_DELAYS_MS;
+    this.mergeDebounceMs = Math.max(0, deps.mergeDebounceMs ?? WEIXIN_MERGE_DEBOUNCE_MS);
+    this.mergeMaxWaitMs = Math.max(this.mergeDebounceMs, deps.mergeMaxWaitMs ?? WEIXIN_MERGE_MAX_WAIT_MS);
     this.quotes = new WeixinQuoteStore(deps.runtime.appPaths.profileDir, deps.account.id, {
       now: this.now,
     });
@@ -370,8 +403,8 @@ class WeixinRunnerImpl implements WeixinRunner {
       return;
     }
     if (text.startsWith('/')) {
-      await this.handleCommand(msg, text);
-      return;
+      const handled = await this.handleCommand(msg, text);
+      if (handled) return;
     }
 
     await this.ensureQuotes();
@@ -379,12 +412,7 @@ class WeixinRunnerImpl implements WeixinRunner {
     if (messageId) {
       this.quotes.record(msg.peer, { id: messageId, text, kind: 'user' });
     }
-    const quoted = this.buildQuotedContext(msg);
-
-    await this.ensureTurns();
-    const nextTurn = this.turns.increment(msg.peer);
-    const prompt = quoted ? `${quoted}\n\n${text}` : text;
-    this.scheduleRun(msg, prompt, access, nextTurn);
+    this.enqueueText(msg, text, access);
   }
 
   private ensureQuotes(): Promise<void> {
@@ -418,21 +446,102 @@ class WeixinRunnerImpl implements WeixinRunner {
     return undefined;
   }
 
+  /**
+   * Buffer one text message and arm the merge timer.
+   *
+   * A burst from the same peer becomes a single run: the timer is re-armed on
+   * every message but never past {@link WEIXIN_MERGE_MAX_WAIT_MS} from the
+   * first one, so a long dictation cannot be postponed forever.
+   */
+  private enqueueText(
+    msg: WeixinInboundMessage,
+    text: string,
+    access: AccessDecision,
+  ): void {
+    if (this.stopped) return;
+    const quoted = this.buildQuotedContext(msg);
+    const part = quoted ? { text, quoted } : { text };
+    const existing = this.pendingMerges.get(msg.peer);
+    if (existing) {
+      existing.parts.push(part);
+      existing.msg = msg;
+      existing.access = access;
+      clearTimeout(existing.timer);
+      const remaining = Math.max(0, existing.firstAt + this.mergeMaxWaitMs - this.now());
+      existing.timer = setTimeout(
+        () => this.flushMerge(msg.peer),
+        Math.min(this.mergeDebounceMs, remaining),
+      );
+      existing.timer.unref?.();
+      return;
+    }
+    const timer = setTimeout(() => this.flushMerge(msg.peer), this.mergeDebounceMs);
+    timer.unref?.();
+    this.pendingMerges.set(msg.peer, {
+      parts: [part],
+      msg,
+      access,
+      firstAt: this.now(),
+      timer,
+    });
+  }
+
+  private flushMerge(peer: string): void {
+    const merge = this.pendingMerges.get(peer);
+    if (!merge) return;
+    this.pendingMerges.delete(peer);
+    clearTimeout(merge.timer);
+    this.mergeTail = this.mergeTail
+      .then(() => this.submitMerge(merge))
+      .catch((err: unknown) => {
+        log.fail('weixin', err, { step: 'merge-flush', profile: this.runtime.profile });
+      });
+  }
+
+  private flushAllMerges(): void {
+    for (const peer of [...this.pendingMerges.keys()]) this.flushMerge(peer);
+  }
+
+  /** Drop buffered text for one peer (`/new`, shutdown). */
+  private dropPendingMerge(peer: string, reason: string): boolean {
+    const merge = this.pendingMerges.get(peer);
+    if (!merge) return false;
+    clearTimeout(merge.timer);
+    this.pendingMerges.delete(peer);
+    log.info('weixin', 'merge-dropped', { reason, parts: merge.parts.length });
+    return true;
+  }
+
+  private async submitMerge(merge: PendingMerge): Promise<void> {
+    if (this.stopped) return;
+    await this.ensureTurns();
+    const turn = this.turns.increment(merge.msg.peer);
+    const prompt = merge.parts
+      .map((part) => (part.quoted ? `${part.quoted}\n\n${part.text}` : part.text))
+      .join('\n\n');
+    this.scheduleRun(merge.msg, prompt, merge.access, turn);
+  }
+
   async whenIdle(): Promise<void> {
     await this.scriptReady;
     await this.script?.whenIdle();
-    // Loop until the tail stops moving: tasks enqueued while we were awaiting
-    // the previous tail must also settle before the queue counts as idle.
+    // Flush buffered text first, then loop until the tail stops moving: tasks
+    // enqueued while we were awaiting the previous tail must also settle.
     for (;;) {
+      this.flushAllMerges();
+      await this.mergeTail;
       const tail = this.tail;
       await tail.catch(() => undefined);
-      if (tail === this.tail) return;
+      if (tail === this.tail && this.pendingMerges.size === 0) return;
     }
   }
 
   async stop(): Promise<void> {
     if (this.stopped) return;
     this.stopped = true;
+    for (const peer of [...this.pendingMerges.keys()]) {
+      this.dropPendingMerge(peer, 'shutdown');
+    }
     await this.scriptReady?.catch(() => undefined);
     await this.script?.stop();
     await Promise.all([...this.scriptTyping].map(([peer, typing]) => this.stopScriptTyping(peer, typing)));
@@ -471,28 +580,37 @@ class WeixinRunnerImpl implements WeixinRunner {
 
   // ── commands ─────────────────────────────────────────────────────────────
 
-  private async handleCommand(msg: WeixinInboundMessage, text: string): Promise<void> {
+  /**
+   * Run one inline command. Returns false for anything this runner does not
+   * own, so the caller can hand it to the agent (same behaviour as Feishu).
+   */
+  private async handleCommand(msg: WeixinInboundMessage, text: string): Promise<boolean> {
     const command = (text.trim().split(/\s+/, 1)[0] ?? '').toLowerCase();
     switch (command) {
       case '/help':
         await this.send(msg.peer, COMMAND_HELP, msg.contextToken);
-        return;
+        return true;
       case '/new':
       case '/reset':
         await this.resetSession(msg);
-        return;
+        return true;
       case '/stop':
         await this.stopCurrentRun(msg);
-        return;
+        return true;
       case '/status':
         await this.sendStatus(msg);
-        return;
+        return true;
       default:
-        await this.send(msg.peer, USAGE_HINT, msg.contextToken);
+        // Not ours: treat it as ordinary text so a workspace AGENTS.md can
+        // define its own `/command` triggers. The merge window still applies.
+        return false;
     }
   }
 
   private async resetSession(msg: WeixinInboundMessage): Promise<void> {
+    // `/new` starts from zero: text still waiting in the merge window belongs
+    // to the old conversation and must not run afterwards.
+    this.dropPendingMerge(msg.peer, 'session-reset');
     const { sessions, sessionCatalog } = await this.ensureStores();
     const scopeId = weixinDmScope(msg.peer);
     sessions.clear(scopeId);

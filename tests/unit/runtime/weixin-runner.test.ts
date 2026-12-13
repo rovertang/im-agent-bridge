@@ -202,6 +202,7 @@ async function makeHarness(options: {
   allowedUsers?: string[];
   progressDelaysMs?: readonly number[];
   maxSessionTurns?: number;
+  mergeDebounceMs?: number;
 } = {}): Promise<Harness> {
   const root = await mkdtemp(join(tmpdir(), 'bridge-weixin-runner-'));
   roots.push(root);
@@ -244,6 +245,8 @@ async function makeHarness(options: {
     ...(options.maxSessionTurns !== undefined
       ? { maxSessionTurns: options.maxSessionTurns }
       : {}),
+    // Keep runs immediate in tests unless a test wants the real merge window.
+    mergeDebounceMs: options.mergeDebounceMs ?? 5,
   });
   runners.push(runner);
   return { runner, port, agent, runtime, appPaths };
@@ -609,13 +612,17 @@ describe('weixin runner commands', () => {
     expect(sessions['wx:dm:owner-1']).toBeUndefined();
   });
 
-  it('answers unknown slash commands with the usage hint', async () => {
-    const { runner, port } = await makeHarness();
+  it('forwards unknown slash commands to the agent like Feishu does', async () => {
+    const { runner, port, agent } = await makeHarness({
+      scripts: [{ events: [{ type: 'final_text', content: 'handled' }, doneEvent] }],
+    });
 
     await runner.handleInbound(inbound('owner-1', '/wat'));
+    await runner.whenIdle();
 
-    expect(port.textAt(0)).toContain('未知命令');
-    expect(port.textAt(0)).toContain('/help');
+    expect(agent.runs).toHaveLength(1);
+    expect(agent.runs[0]?.prompt).toBe('/wat');
+    expect(port.textAt(0)).toContain('handled');
   });
 
   it('stop() aborts the active run and skips queued messages', async () => {
@@ -633,6 +640,50 @@ describe('weixin runner commands', () => {
 
     expect(agent.runs).toHaveLength(1);
     expect(port.sent).toHaveLength(0);
+  });
+
+  it('merges consecutive messages from one peer into a single run', async () => {
+    const { runner, port, agent } = await makeHarness({
+      mergeDebounceMs: 50,
+      scripts: [{ events: [{ type: 'final_text', content: 'merged' }, doneEvent] }],
+    });
+
+    await runner.handleInbound(inbound('owner-1', '第一段'));
+    await runner.handleInbound(inbound('owner-1', '第二段'));
+    await runner.whenIdle();
+
+    expect(agent.runs).toHaveLength(1);
+    expect(agent.runs[0]?.prompt).toBe('第一段\n\n第二段');
+    expect(port.sent).toHaveLength(1);
+    // The reply goes out with the latest context token of the burst.
+    expect(port.textAt(0)).toContain('merged');
+  });
+
+  it('keeps different peers in separate merges', async () => {
+    const { runner, agent } = await makeHarness({
+      ownerId: 'owner-1',
+      allowedUsers: ['friend-1'],
+      mergeDebounceMs: 50,
+      scripts: quickScripts(2, 'peer'),
+    });
+
+    await runner.handleInbound(inbound('owner-1', 'a'));
+    await runner.handleInbound(inbound('friend-1', 'b'));
+    await runner.whenIdle();
+
+    expect(agent.runs).toHaveLength(2);
+    expect(agent.runs.map((run) => run.prompt).sort()).toEqual(['a', 'b']);
+  });
+
+  it('/new drops text still waiting in the merge window', async () => {
+    const { runner, port, agent } = await makeHarness({ mergeDebounceMs: 50 });
+
+    await runner.handleInbound(inbound('owner-1', '草稿'));
+    await runner.handleInbound(inbound('owner-1', '/new'));
+    await runner.whenIdle();
+
+    expect(agent.runs).toHaveLength(0);
+    expect(port.textAt(0)).toContain('已开始新会话');
   });
 });
 
