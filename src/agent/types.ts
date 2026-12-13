@@ -39,6 +39,13 @@ export interface AgentRunOptions {
   sandbox?: CodexSandboxMode;
   permissionMode?: ClaudePermissionMode;
   /**
+   * Extra environment variables for the agent process. The bridge injects
+   * per-run context here (`LARK_CHANNEL_PROFILE`, `LARK_CHANNEL_SCOPE`, the
+   * CLI path) so tools the agent runs inside a session can address the right
+   * profile and conversation.
+   */
+  env?: NodeJS.ProcessEnv;
+  /**
    * Grace period (ms) between SIGTERM and SIGKILL when stop() is called on
    * the returned run. Lets the agent (and any subprocess it spawned, e.g.
    * lark-cli mid-OAuth) clean up before the kernel reaps the tree.

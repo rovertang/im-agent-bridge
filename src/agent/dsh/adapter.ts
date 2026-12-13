@@ -158,6 +158,7 @@ export class DshAdapter implements AgentAdapter {
       DSH_PERMISSION_MODE: permissionMode,
     };
     if (this.dshHome) envOverrides.DSH_HOME = this.dshHome;
+    Object.assign(envOverrides, opts.env);
 
     const child = spawnProcess(this.binary, args, {
       cwd: opts.cwd,
