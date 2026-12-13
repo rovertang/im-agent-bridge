@@ -30,7 +30,7 @@ Upstream baseline verified on 2026-12-06 against [`5898681`](https://github.com/
   one port, so adding another IM later is a small, contained change.
 
 - **Script profiles and capture plugin.** Run trusted local message handlers without an agent,
-  with durable work queues and text, URL and media collection. See the [script guide](docs/SCRIPT_PLUGINS.zh.md).
+  with durable work queues and text, URL and media collection. Capture is model-free. See the [script guide](docs/SCRIPT_PLUGINS.zh.md).
 
 ## Three channels, independent by design
 

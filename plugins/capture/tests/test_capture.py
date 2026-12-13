@@ -1,194 +1,252 @@
+from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import yaml
+
 from wxlink.capture import capture
+from wxlink.cli import cmd_verify
+from wxlink.extract import Article
+from wxlink.fetch import Fetched
+
+
+BASE_TIME = int(datetime.fromisoformat("2026-12-13T07:51:06+08:00").timestamp() * 1000)
+
+
+def run(tmp_path: Path, **overrides) -> dict:
+    message = {
+        "protocolVersion": 1,
+        "profile": "demo",
+        "channel": "weixin",
+        "scope": "sender",
+        "id": "one",
+        "receivedAt": BASE_TIME + 2000,
+        "sentAt": BASE_TIME,
+        "text": "",
+        "attachments": [],
+        "workspace": str(tmp_path / "workspace"),
+        "profileDir": str(tmp_path / "profile"),
+        "config": {"timezone": "Asia/Shanghai", "maxLinks": 10},
+    }
+    message.update(overrides)
+    return capture(message)
+
+
+def note_files(tmp_path: Path) -> list[Path]:
+    return sorted((tmp_path / "workspace" / "capture" / "notes").rglob("*.md"))
+
+
+def clip_files(tmp_path: Path) -> list[Path]:
+    return sorted((tmp_path / "workspace" / "capture" / "clips").rglob("*.md"))
 
 
 def test_text_and_file_replay(tmp_path):
     source = tmp_path / "original.bin"
     source.write_bytes(b"original bytes")
-    message = {
-        "protocolVersion": 1, "profile": "demo", "channel": "weixin",
-        "scope": "sender", "id": "one", "receivedAt": 1700000000000,
-        "text": "  raw text\nsecond line  ", "attachments": [
-            {"kind": "file", "name": "../sample.bin", "path": str(source)}
-        ],
-        "config": {
-            "textDir": str(tmp_path / "text"), "mediaDir": str(tmp_path / "media"),
-            "clipsDir": str(tmp_path / "clips"), "index": str(tmp_path / "state/index.sqlite")
-        },
-    }
-    assert capture(message)["status"] == "ok"
-    assert capture(message)["status"] == "ok"
-    note = next((tmp_path / "text").glob("*.md"))
-    assert note.read_text().count(message["text"]) == 1
-    media = next((tmp_path / "media").rglob("*.bin"))
-    assert media.read_bytes() == source.read_bytes()
-    message["id"] = "two"
-    message["receivedAt"] += 1000
-    message["text"] = "new text"
-    message["attachments"] = [{"kind": "image", "name": "image", "error": "unavailable"}]
-    assert capture(message)["status"] == "partial"
-    assert note.read_text().index("new text") < note.read_text().index("raw text")
-
-
-def test_multiple_links_and_failure(tmp_path, monkeypatch):
-    calls = []
-    from wxlink import capture as module
-    from wxlink import cli
-
-    def fake_save(args):
-        import json
-        calls.append((args.url, args.no_summary))
-        print(json.dumps({"status": "stub", "path": str(tmp_path / "stub.md")}))
-        return 1
-
-    monkeypatch.setattr(cli, "cmd_save", fake_save)
-    result = module.capture({
-        "protocolVersion": 1, "profile": "demo", "channel": "lark",
-        "scope": "sender", "id": "one", "receivedAt": 1700000000000,
-        "text": "Keep https://example.com/a and https://example.org/b",
-        "config": {"textDir": str(tmp_path / "text"), "index": str(tmp_path / "state/index.sqlite")}
-    })
-    assert result["status"] == "partial"
-    assert calls == [("https://example.com/a", True), ("https://example.org/b", True)]
-
-
-def test_bundle_memos_complete_ordered_and_retryable(tmp_path, monkeypatch):
-    from datetime import datetime
-    from urllib.parse import unquote
-    import re
-    from wxlink import cli
-    from wxlink.fetch import Fetched
-
-    config = {
-        "layout": "bundle", "textDir": str(tmp_path / "memos"),
-        "clipsDir": str(tmp_path / "clips"), "index": str(tmp_path / "state/index.sqlite"),
-        "timezone": "Asia/Shanghai", "summary": False,
-    }
-    image = tmp_path / "picture.png"
-    image.write_bytes(b"original image")
-    voice = tmp_path / "voice.silk"
-    voice.write_bytes(b"original voice")
-    calls = []
-
-    def fake_fetch(url, settings):
-        calls.append(url)
-        if url.endswith("/failure") and calls.count(url) == 1:
-            return Fetched(url, url, 503, "text/html", error="unavailable")
-        html = '<html><head><meta property="og:title" content="测试文章"></head><body><article><p>' + "测试文章的文本。" * 30 + '</p></article></body></html>'
-        return Fetched(url, url, 200, "text/html", text=html)
-
-    monkeypatch.setattr(cli, "fetch", fake_fetch)
-    monkeypatch.setattr(cli, "summarize", lambda *args: (_ for _ in ()).throw(AssertionError("summary called")))
-    base = {"protocolVersion": 1, "channel": "weixin", "profile": "demo",
-            "scope": "sender", "config": config,
-            "receivedAt": int(datetime.fromisoformat("2026-12-07T01:00:00+08:00").timestamp() * 1000)}
-
-    def message(identifier, clock, text="", attachments=None):
-        return {**base, "id": identifier,
-                "sentAt": int(datetime.fromisoformat(f"2026-12-06T{clock}+08:00").timestamp() * 1000),
-                "text": text, "attachments": attachments or []}
-
-    later = message("later", "15:00:00", "链接后的说明")
-    assert capture(later)["status"] == "ok"
-    first = message("first", "09:00:00", "  链接前的说明  ")
-    assert capture(first)["status"] == "ok"
-    mixed = message("mixed", "12:00:00", "参考 https://example.com/article 和 https://example.com/failure", [
-        {"kind": "image", "name": "picture.png", "path": str(image)},
-        {"kind": "voice", "name": "voice.silk", "path": str(voice)},
-    ])
-    partial = capture(mixed)
-    assert partial["status"] == "partial"
-    assert str(tmp_path) not in partial["reply"]
-    assert "已记录 /memos/2026/1206.md" in partial["reply"]
-    assert "/memos/2026/assets/1206/" in partial["reply"]
-    assert "/clips/2026/1206-" in partial["reply"]
-    memo = tmp_path / "memos/2026/1206.md"
-    initial = memo.read_text()
-    assert "抓取失败，已存根" in initial
-    assert capture(mixed)["status"] == "ok"
-    assert capture(mixed)["status"] == "ok"
-    duplicate = message("duplicate", "16:00:00", "https://example.com/article")
-    assert capture(duplicate)["status"] == "ok"
-    content = memo.read_text()
-    assert content.index("16:00:00") < content.index("15:00:00") < content.index("12:00:00") < content.index("09:00:00")
-    assert "  链接前的说明  " in content
-    assert content.count("## 12:00:00") == 1
-    assert "抓取失败，已存根" not in content
-    assert "已收集（重复链接）" in content
-    assert calls.count("https://example.com/article") == 1
-    assert content.count("https://example.com/article") == 2
-    clips = list((tmp_path / "clips").glob("2026/1206-*/index.md"))
-    assert len(clips) == 2
-    for clip in clips:
-        assert (clip.parent / "assets").is_dir()
-        assert "summary:" not in clip.read_text()
-        assert "tags:" not in clip.read_text()
-    for ref in re.findall(r"\]\(([^)]+)\)", content):
-        assert (memo.parent / unquote(ref)).exists()
-    assert "![" in content
-    assert next(memo.parent.glob("assets/1206/*picture.png")).read_bytes() == image.read_bytes()
-    assert next(memo.parent.glob("assets/1206/*voice.silk")).read_bytes() == voice.read_bytes()
-    assert not (tmp_path / "memos/2026/1207.md").exists()
-
-
-def test_existing_ascending_memo_is_reordered_on_write(tmp_path):
-    from datetime import datetime
-    from wxlink.capture import MEMO_ENTRY, upsert_memo
-
-    note = tmp_path / "memo.md"
-    early, late, newest = "a" * 64, "b" * 64, "c" * 64
-    morning = datetime.fromisoformat("2026-12-06T09:00:00+08:00")
-    afternoon = datetime.fromisoformat("2026-12-06T15:00:00+08:00")
-    evening = datetime.fromisoformat("2026-12-06T18:00:00+08:00")
-    note.write_text(
-        "# 日记\n\n"
-        f"<!-- capture:{early} at:{morning.isoformat()} -->\n## 09:00:00\n\n早上\n<!-- /capture:{early} -->\n\n"
-        "手工记录\n\n"
-        f"<!-- capture:{late} at:{afternoon.isoformat()} -->\n## 15:00:00\n\n下午\n<!-- /capture:{late} -->\n\n"
-        "结尾\n",
-        encoding="utf-8",
+    result = run(
+        tmp_path,
+        text="  raw text\nsecond line  ",
+        attachments=[{"kind": "file", "name": "../sample.bin", "path": str(source)}],
     )
+    assert result["status"] == "ok"
+    notes = note_files(tmp_path)
+    assert len(notes) == 1
+    note = notes[0]
+    text = note.read_text()
+    meta = yaml.safe_load(text.split("---", 2)[1])
+    assert meta["kind"] == "note"
+    assert meta["capture_id"]
+    assert meta["date"]
+    assert meta["captured_at"]
+    assert meta["status"] == "ok"
+    assert "  raw text\nsecond line  " in text
+    assert "capture_id:" in text
+    assert "kind: note" in text
+    assert "2026-12-13" in note.name
+    assert not (tmp_path / "workspace" / "memos").exists()
+    asset = next((tmp_path / "workspace" / "capture").rglob("0-sample.bin"))
+    assert asset.read_bytes() == b"original bytes"
+    assert "attachments:" in text
+    assert "/memos/" not in result["reply"]
 
-    upsert_memo(note, newest, evening, ["晚上"])
-    upsert_memo(note, late, afternoon, ["下午更新"])
-    content = note.read_text(encoding="utf-8")
-    assert [match[1] for match in MEMO_ENTRY.finditer(content)] == [newest, late, early]
-    assert content.startswith("# 日记\n\n")
-    assert content.index("下午更新") < content.index("手工记录") < content.index("早上")
-    assert content.endswith("结尾\n")
-    assert content.count("下午") == 1
+    assert run(
+        tmp_path,
+        text="  raw text\nsecond line  ",
+        attachments=[{"kind": "file", "name": "../sample.bin", "path": str(source)}],
+    )["status"] == "ok"
+    assert note.read_text().count("  raw text\nsecond line  ") == 1
+
+    partial = run(
+        tmp_path,
+        id="two",
+        sentAt=BASE_TIME + 1000,
+        text="new text",
+        attachments=[{"kind": "image", "name": "image.jpg", "error": "unavailable"}],
+    )
+    assert partial["status"] == "partial"
+    assert len(note_files(tmp_path)) == 2
+    assert "status: partial" in note_files(tmp_path)[1].read_text()
 
 
-def test_capture_isolates_profiles_by_workspace_and_profile_dir(tmp_path):
-    from datetime import datetime
-    from wxlink.capture import capture
+def test_link_success_and_duplicate(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "wxlink.clip.fetch",
+        lambda url, settings, referer=None: Fetched(url, url, 200, "text/html", text="<html></html>"),
+    )
+    monkeypatch.setattr(
+        "wxlink.clip.extract_html",
+        lambda html, url: Article(
+            url=url,
+            title="测试文章",
+            author="作者",
+            site="示例站",
+            markdown="# 测试文章\n\n" + "正文内容。" * 30,
+        ),
+    )
+    result = run(tmp_path, text="https://example.com/article")
+    assert result["status"] == "ok"
+    clips = clip_files(tmp_path)
+    assert len(clips) == 1
+    clip = clips[0]
+    body = clip.read_text()
+    assert "kind: clip" in body
+    assert "source_url: https://example.com/article" in body
+    assert "## 原文" in body
+    note = note_files(tmp_path)[0].read_text()
+    assert "status: saved" in note
+    assert "测试文章" in note
+    assert "## 链接" in note
 
-    def run(profile: str, text: str):
-        ws = tmp_path / "workspaces" / profile
-        pdir = tmp_path / "profiles" / profile
-        return capture({
+    duplicate = run(tmp_path, id="two", sentAt=BASE_TIME + 1000, text="https://example.com/article")
+    assert duplicate["status"] == "ok"
+    assert len(clip_files(tmp_path)) == 1
+    assert "status: duplicate" in note_files(tmp_path)[1].read_text()
+
+
+def test_link_failure_has_no_stub(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "wxlink.clip.fetch",
+        lambda url, settings, referer=None: Fetched(url, url, 403, "text/html", error="HTTP 403"),
+    )
+    result = run(tmp_path, text="https://example.com/blocked")
+    assert result["status"] == "partial"
+    assert clip_files(tmp_path) == []
+    note = note_files(tmp_path)[0].read_text()
+    assert "status: failed" in note
+    assert "HTTP 403" in note
+    assert not list((tmp_path / "workspace" / "capture").rglob("*.stub*"))
+
+
+def test_sent_time_names_file_but_capture_time_drives_state(tmp_path):
+    sent = int(datetime.fromisoformat("2026-12-12T23:50:00+08:00").timestamp() * 1000)
+    received = int(datetime.fromisoformat("2026-12-13T00:05:00+08:00").timestamp() * 1000)
+    result = run(tmp_path, sentAt=sent, receivedAt=received, text="late message")
+    assert result["status"] == "ok"
+    note = note_files(tmp_path)[0]
+    assert note.name.startswith("2026-12-12T23-50-00_")
+    meta = yaml.safe_load(note.read_text().split("---", 2)[1])
+    assert meta["date"].startswith("2026-12-12T23:50:00")
+    sent_at = datetime.fromisoformat(meta["date"])
+    captured_at = datetime.fromisoformat(meta["captured_at"])
+    assert captured_at >= sent_at
+    assert captured_at.date() >= sent_at.date()
+
+
+def test_partial_link_is_repaired_on_retry(tmp_path, monkeypatch):
+    calls = {"n": 0}
+
+    def fake_fetch(url, settings, referer=None):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return Fetched(url, url, 503, "text/html", error="HTTP 503")
+        return Fetched(url, url, 200, "text/html", text="<html></html>")
+
+    monkeypatch.setattr("wxlink.clip.fetch", fake_fetch)
+    monkeypatch.setattr(
+        "wxlink.clip.extract_html",
+        lambda html, url: Article(url=url, title="修复后的文章", markdown="正文。" * 100),
+    )
+    first = run(tmp_path, text="https://example.com/repair")
+    assert first["status"] == "partial"
+    assert clip_files(tmp_path) == []
+    note_path = note_files(tmp_path)[0]
+    assert "status: failed" in note_path.read_text()
+
+    before = yaml.safe_load(note_path.read_text().split("---", 2)[1])["captured_at"]
+    second = run(tmp_path, text="https://example.com/repair")
+    assert second["status"] == "ok"
+    assert len(clip_files(tmp_path)) == 1
+    meta = yaml.safe_load(note_path.read_text().split("---", 2)[1])
+    assert meta["status"] == "ok"
+    assert meta["captured_at"] == before
+    assert meta["links"][0]["status"] == "saved"
+
+
+def test_capture_module_does_not_import_the_summarizer():
+    import subprocess
+    import sys
+
+    code = "import sys, wxlink.capture; print('wxlink.summarize' in sys.modules, 'wxlink.cli' in sys.modules)"
+    output = subprocess.check_output([sys.executable, "-c", code], text=True).strip()
+    assert output == "False False"
+
+
+def test_capture_uses_no_ai(tmp_path, monkeypatch):
+    def forbidden(*args, **kwargs):
+        raise AssertionError("capture must not call the summarizer")
+
+    monkeypatch.setattr("wxlink.summarize.summarize", forbidden)
+    result = run(tmp_path, text="pure text")
+    assert result["status"] == "ok"
+    assert len(note_files(tmp_path)) == 1
+
+
+def test_verify_reports_missing_assets(tmp_path):
+    source = tmp_path / "original.bin"
+    source.write_bytes(b"original bytes")
+    assert run(
+        tmp_path,
+        text="hello",
+        attachments=[{"kind": "file", "name": "sample.bin", "path": str(source)}],
+    )["status"] == "ok"
+    root = tmp_path / "workspace" / "capture"
+    assert cmd_verify(SimpleNamespace(path=str(root), json=True)) == 0
+    next(root.rglob("0-sample.bin")).unlink()
+    assert cmd_verify(SimpleNamespace(path=str(root), json=True)) == 1
+
+
+def test_workspace_is_required(tmp_path):
+    with pytest.raises(ValueError, match="workspace"):
+        capture({
             "protocolVersion": 1,
             "channel": "weixin",
-            "profile": profile,
-            "scope": f"user-{profile}",
-            "id": f"msg-{profile}",
-            "receivedAt": int(datetime.fromisoformat("2026-12-10T23:00:00+08:00").timestamp() * 1000),
-            "sentAt": int(datetime.fromisoformat("2026-12-10T23:00:00+08:00").timestamp() * 1000),
-            "text": text,
+            "profile": "demo",
+            "scope": "sender",
+            "id": "x",
+            "receivedAt": BASE_TIME,
+            "text": "hello",
             "attachments": [],
-            "workspace": str(ws),
-            "profileDir": str(pdir),
-            "config": {"layout": "bundle", "timezone": "Asia/Shanghai", "organization": "daily"},
+            "profileDir": str(tmp_path / "profile"),
+            "config": {"timezone": "Asia/Shanghai"},
         })
 
-    assert run("wx", "main memo")["status"] == "ok"
-    assert run("wx-alt", "alt memo")["status"] == "ok"
 
-    wx_memo = tmp_path / "workspaces/wx/memos/2026/1210.md"
-    alt_memo = tmp_path / "workspaces/wx-alt/memos/2026/1210.md"
-    assert "main memo" in wx_memo.read_text(encoding="utf-8")
-    assert "alt memo" not in wx_memo.read_text(encoding="utf-8")
-    assert "alt memo" in alt_memo.read_text(encoding="utf-8")
-    assert "main memo" not in alt_memo.read_text(encoding="utf-8")
-    assert list((tmp_path / "profiles/wx/capture-state/messages").glob("*.json"))
-    assert list((tmp_path / "profiles/wx-alt/capture-state/messages").glob("*.json"))
+def test_links_beyond_limit_are_recorded_but_not_fetched(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "wxlink.clip.fetch",
+        lambda url, settings, referer=None: Fetched(url, url, 200, "text/html", text="<html></html>"),
+    )
+    monkeypatch.setattr(
+        "wxlink.clip.extract_html",
+        lambda html, url: Article(url=url, title=url, markdown="正文。" * 100),
+    )
+    result = run(
+        tmp_path,
+        text="https://example.com/a https://example.com/b",
+        config={"timezone": "Asia/Shanghai", "maxLinks": 1},
+    )
+    assert result["status"] == "partial"
+    note = note_files(tmp_path)[0].read_text()
+    assert "status: skipped" in note
+    assert "超出链接抓取数量" in note

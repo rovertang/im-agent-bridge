@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import warnings
 
@@ -278,6 +279,106 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return 0
 
 
+FILENAME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}_.+")
+CAPTURE_FIELDS = ("schema", "kind", "capture_id", "title", "date", "captured_at")
+
+
+def _frontmatter(text: str) -> dict | None:
+    if not text.startswith("---"):
+        return None
+    parts = text.split("---", 2)
+    if len(parts) != 3:
+        return None
+    try:
+        data = yaml.safe_load(parts[1])
+    except yaml.YAMLError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def cmd_verify(args: argparse.Namespace) -> int:
+    root = Path(args.path).expanduser().resolve()
+    if (root / "capture" / "notes").is_dir():
+        root = root / "capture"
+    errors: list[str] = []
+    warnings: list[str] = []
+    seen_capture: dict[str, str] = {}
+    seen_link: dict[str, str] = {}
+    count = 0
+
+    for kind, pattern in (("note", "notes/**/*.md"), ("clip", "clips/**/*.md")):
+        for path in sorted(root.glob(pattern)):
+            if any(part.endswith(".assets") for part in path.parts):
+                continue
+            count += 1
+            rel = path.relative_to(root).as_posix()
+            if not FILENAME_RE.match(path.name):
+                errors.append(f"{rel}: filename needs YYYY-MM-DDTHH-MM-SS_ prefix")
+            if not re.search(r"_[0-9a-f]{8}$", path.stem):
+                errors.append(f"{rel}: filename needs an 8-hex id suffix")
+            try:
+                text = path.read_text(encoding="utf-8")
+            except OSError as exc:
+                errors.append(f"{rel}: unreadable ({exc})")
+                continue
+            meta = _frontmatter(text)
+            if meta is None:
+                errors.append(f"{rel}: missing or invalid YAML frontmatter")
+                continue
+            for key in CAPTURE_FIELDS:
+                if meta.get(key) in (None, ""):
+                    errors.append(f"{rel}: missing {key}")
+            if meta.get("kind") != kind:
+                errors.append(f"{rel}: kind is {meta.get('kind')!r}, expected {kind!r}")
+            if meta.get("schema") not in (1, None):
+                warnings.append(f"{rel}: unexpected schema {meta.get('schema')!r}")
+            identity_key = "capture_id" if kind == "note" else "link_id"
+            identity = str(meta.get(identity_key) or "")
+            if identity:
+                target = seen_capture if kind == "note" else seen_link
+                if identity in target:
+                    errors.append(f"{rel}: duplicate {identity_key} also used by {target[identity]}")
+                else:
+                    target[identity] = rel
+            if "file://" in text:
+                errors.append(f"{rel}: absolute file:// link")
+            for key in ("attachments", "links"):
+                entries = meta.get(key) or []
+                if not isinstance(entries, list):
+                    errors.append(f"{rel}: {key} must be a list")
+                    continue
+                for index, entry in enumerate(entries):
+                    if not isinstance(entry, dict):
+                        errors.append(f"{rel}: {key}[{index}] must be an object")
+                        continue
+                    if key == "links" and entry.get("status") == "pending":
+                        errors.append(f"{rel}: links[{index}] is still pending")
+                    relative = entry.get("path")
+                    if not relative:
+                        continue
+                    if Path(str(relative)).is_absolute():
+                        errors.append(f"{rel}: {key}[{index}].path must be relative")
+                        continue
+                    if not (root / str(relative)).is_file():
+                        errors.append(f"{rel}: {key}[{index}].path missing: {relative}")
+
+    for path in sorted(root.rglob("*")):
+        if path.is_file() and (path.name.endswith(".part") or ".stub." in path.name):
+            errors.append(f"{path.relative_to(root).as_posix()}: temporary or stub file")
+
+    payload = {"ok": not errors, "root": str(root), "files": count,
+               "errors": errors, "warnings": warnings}
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        print(f"capture verify: {count} file(s), {len(errors)} error(s), {len(warnings)} warning(s)")
+        for error in errors:
+            print(f"  ERROR {error}")
+        for warning in warnings:
+            print(f"  WARN  {warning}")
+    return 0 if not errors else 1
+
+
 def cmd_reindex(args: argparse.Namespace) -> int:
     settings = Settings()
     settings.ensure_dirs()
@@ -346,6 +447,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     reindex = sub.add_parser("reindex", help="从文件重建索引")
     reindex.set_defaults(func=cmd_reindex)
+
+    verify = sub.add_parser("verify", help="校验 capture 目录契约")
+    verify.add_argument("path", help="workspace 或 capture 目录")
+    verify.add_argument("--json", action="store_true")
+    verify.set_defaults(func=cmd_verify)
     return parser
 
 

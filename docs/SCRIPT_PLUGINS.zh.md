@@ -1,6 +1,6 @@
 # Profile 脚本模式与插件
 
-Profile 的 `mode` 仍用于 personal/team 部署策略。`handler` 决定消息执行方式。旧配置省略 handler 时使用 Agent。脚本 Profile 可以独立于 Agent 二进制、模型、账户和会话运行。
+Profile 的 `mode` 仍用于 personal/team 部署策略。采集文件的完整契约见 [CAPTURE_CONTRACT.zh.md](CAPTURE_CONTRACT.zh.md)。`handler` 决定消息执行方式。旧配置省略 handler 时使用 Agent。脚本 Profile 可以独立于 Agent 二进制、模型、账户和会话运行。
 
 ## 安装 capture
 
@@ -14,26 +14,21 @@ uv pip install --python ~/.lark-channel/plugins/capture/.venv/bin/python ~/.lark
 node dist/cli.js plugin list
 ```
 
-插件源码、安装副本、配置和采集数据分别位于仓库的 `plugins/capture`、Bridge 根目录的 `plugins/capture`、`plugin-settings/capture.json` 和配置所指定的数据目录。Bridge 根目录默认是 `~/.lark-channel`，可用 `LARK_CHANNEL_HOME` 修改。
+插件源码、安装副本、配置和采集数据分别位于仓库的 `plugins/capture`、Bridge 根目录的 `plugins/capture`、`plugin-settings/capture.json` 和各 Profile 的 `<workspace>/capture/`。Bridge 根目录默认是 `~/.lark-channel`，可用 `LARK_CHANNEL_HOME` 修改。
 
-将以下配置保存到仓库之外的本机 JSON 文件，例如 `~/capture-config.json`。请按实际情况修改绝对路径。
+将以下配置保存到仓库之外的本机 JSON 文件，例如 `~/capture-config.json`。
 
 ```json
 {
-  "layout": "bundle",
-  "textDir": "/path/to/workspace/memos",
-  "clipsDir": "/path/to/workspace/clips",
-  "index": "/path/to/state/index.sqlite",
-  "stateDir": "/path/to/state/messages",
-  "organization": "daily",
   "timezone": "Asia/Shanghai",
-  "summary": false,
   "timeout": 20,
   "maxLinks": 10,
   "maxFetchBytes": 15728640,
   "maxImages": 40
 }
 ```
+
+`captureDir` 可选，默认是 `<workspace>/capture`，仅用于测试或非标准部署。采集状态（索引、receipt、锁）固定在 `<profileDir>/capture-state/`，不写进 vault。
 
 ```bash
 node dist/cli.js plugin configure capture ~/capture-config.json
@@ -46,7 +41,7 @@ node dist/cli.js profile list
 node dist/cli.js plugin list
 ```
 
-多 Profile 共用同一插件时，推荐全局 `config` 只保存公共选项（如 `layout`、`timezone`、`summary`），不写死单个 Profile 的数据路径。Bridge 执行插件时会自动传入当前 Profile 的 `workspace` 和 `profileDir`，`capture` 插件默认将内容写入各自 Profile 的 `<workspace>/memos`、`<workspace>/clips` 及 `<profileDir>/capture-state/`，天然与飞书 Profile 一样按 Profile 隔离。如需为某个 Profile 单独覆写路径或参数，可在 `plugin configure` 时传 `--profile <name>`（或编辑 `plugin-settings/<id>.json` 中的 `profiles.<name>`），未覆盖的字段继承全局 `config`。
+多 Profile 共用同一插件时，推荐全局 `config` 只保存公共选项（如 `timezone`、`timeout`、`maxLinks`），不写死单个 Profile 的数据路径。Bridge 执行插件时会自动传入当前 Profile 的 `workspace` 和 `profileDir`，`capture` 插件将内容写入各自的 `<workspace>/capture/`，状态写入 `<profileDir>/capture-state/`，天然按 Profile 隔离。如需为某个 Profile 单独覆写参数，可在 `plugin configure` 时传 `--profile <name>`（或编辑 `plugin-settings/<id>.json` 中的 `profiles.<name>`），未覆盖的字段继承全局 `config`。
 
 新建 Profile 时可以使用 `profile create demo --channel weixin --plugin capture`，再按照微信登录手册完成渠道登录。Lark 和微信客服使用各自原有的渠道配置和凭据。
 
@@ -55,12 +50,13 @@ node dist/cli.js plugin list
 ## 保存行为
 
 - 微信、Lark、微信客服的普通消息进入同一脚本调度器。访问控制和 Lark 群聊提及规则继续生效。
-- `layout: "bundle"` 时，所有微信消息按平台发送时间（缺失时用接收时间）倒序写入 `memos/YYYY/MMDD.md`，最新消息在最上方。每条消息有时间标题，延迟到达的消息插入对应时间位置，重试更新原记录。已有正序采集条目在下次写入当天文件时自动调整为倒序。
-- 每个链接的原网址保留在当天的 Memo 中，同时采集内容存入 `clips/YYYY/MMDD-标题/index.md`，网页图片、PDF 原文件等存入同目录的 `assets/`。Memo 增加指向 Clip 的相对链接，重复网址引用同一个已收集条目，抓取失败记录存根或错误。
-- 微信直接发送的媒体保存在 `memos/YYYY/assets/MMDD/`，图片直接嵌入 Memo，语音、视频和文件以相对链接记录。媒体保持原始字节，下载失败时记录对应错误。
-- Bundle 模式在 `summary: false` 时保存原文、来源和时间等采集元数据。摘要、分类和发布可由后续独立程序处理。可通过 `summary: true` 与独立环境变量 `WXLINK_API_BASE`、`WXLINK_MODEL`、`WXLINK_API_KEY` 启用独立 AI 摘要。
-- `layout: "flat"` 继续兼容原有的每日或独立文字文件及平铺文章目录，使用 `mediaDir` 配置媒体路径。每日文件的新记录写入文件头部。
-- 采集回执使用逻辑相对路径，例如 `/memos/2026/1206.md` 和 `/clips/2026/1206-标题/index.md`。Bridge 在 IM 文本及卡片、流式回复、会议和评论出口过滤常见本机绝对路径。工作目录状态显示目录简称。本机配置和程序间协议使用实际路径。
+- **一条消息一个 note，一个链接一个 clip**。目录固定为 `<workspace>/capture/notes/YYYY/MM/` 与 `<workspace>/capture/clips/YYYY/MM/`；媒体和文件作为 note 或 clip 的 `<stem>.assets/` 同级目录保存。不再写 `memos/YYYY/MMDD.md` 日聚合，也没有 `flat`/`bundle` 两套布局。
+- 文件名格式为 `YYYY-MM-DDTHH-MM-SS_<slug>_<id8>.md`：完整日期、时间、可读 slug 和 8 位稳定 ID。`date` 是发送时间，`captured_at` 是文件提交时间；正文和 frontmatter 保留原始内容、来源和附件引用。
+- 文本 note 正文逐字保留原文，引用放在 blockquote；链接和附件以相对路径列出。clip 保存文章正文、原始 URL、作者/站点/发布时间，PDF 原文件存入 clip 的 `.assets/`。
+- 链接抓取失败时**不写 stub 文件**，只在 note 的 `links` 中记录 `status: failed` 和错误；笔记仍会落盘。媒体/文件下载失败时 note 标记 `status: partial` 并记录 `attachments[].error`。
+- 同一消息重投按 `capture_id` 幂等；同一 canonical URL 按 `link_id` 去重；重试不会改变 `captured_at`，只更新 `updated_at`。
+- **capture 不调用任何 LLM**，不生成摘要、标签、分类或回顾。AI 只在 agent 模式或下游处理程序中出现。
+- 采集回执使用逻辑路径，例如 `/capture/notes/2026/12/2026-12-13T07-51-06_...md`。Bridge 在 IM 文本及卡片、流式回复、会议和评论出口过滤常见本机绝对路径。状态目录、索引和 receipt 不写进 vault。
 - `/help`、`/status` 显示脚本模式说明。其他文字（包括未知斜杠命令）交给脚本。
 
 ## 管理与恢复
@@ -73,7 +69,13 @@ node dist/cli.js plugin configure capture ~/capture-config.json
 node dist/cli.js profile retry-script demo
 ```
 
-禁用插件后，绑定的 Profile 将在启动或处理下一条任务时提示不可用。重新启用后可以恢复。失败任务在 Profile 的 `script-jobs` 目录保留。停止 Profile 后使用 retry-script 将错误及部分成功任务重新排队，再启动。原消息及已取得的媒体可以重复处理。平台未提供媒体内容的情况需要用户重新发送。脚本成功后的 IM 回复发生失败时保留业务保存记录。
+安装后可以离线校验采集结果：
+
+```bash
+~/.lark-channel/plugins/capture/.venv/bin/wxlink verify <workspace>/capture
+```
+
+禁用插件后，绑定的 Profile 将在启动或处理下一条任务时提示不可用。重新启用后可以恢复。任务在 Profile 的 `script-jobs` 目录保留：成功后压缩为仅含完成标记的最小 JSON（不保留消息正文、附件路径和回复路由），失败/部分成功任务保留完整消息供重试；完成或失败的任务标记 7 天后自动清理。停止 Profile 后使用 retry-script 将错误及部分成功任务重新排队，再启动。原消息及已取得的媒体可以重复处理。平台未提供媒体内容的情况需要用户重新发送。脚本成功后的 IM 回复发生失败时保留业务保存记录。
 
 升级插件先停止所有使用它的 Profile，再执行：
 

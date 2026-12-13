@@ -25,7 +25,7 @@
   bridge，bridge 拉取消息交给 agent，再用 `kf/send_msg` 回复。适合对外提供"扫码即用"的客服入口。
 - **渠道抽象（`ChannelPort`）。** 飞书、微信、微信客服是同一套端口的三个实现，以后加第四种 IM 是小范围改动。
 
-- **Profile 脚本模式与 capture 插件。** 独立于 Agent 运行本地消息处理程序，支持持久化任务、文字、链接和媒体收集。参见[脚本模式使用手册](docs/SCRIPT_PLUGINS.zh.md)。
+- **Profile 脚本模式与 capture 插件。** 独立于 Agent 运行本地消息处理程序，支持持久化任务、文字、链接和媒体收集；capture 是纯采集，不调用模型。参见[脚本模式使用手册](docs/SCRIPT_PLUGINS.zh.md)。
 
 ## 三条通路，互相独立
 
