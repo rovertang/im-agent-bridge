@@ -125,6 +125,7 @@ profile 的通路、agent 和运行中的 pid。
   workspace、权限与安全、媒体/引用/进度能力、排错、已知限制与数据目录。
 - [README.upstream.md](./README.upstream.md) / [README.upstream.zh.md](./README.upstream.zh.md) —
   上游原版文档，原样保留，用于查阅继承来的功能。
+- [docs/UPGRADE.zh.md](./docs/UPGRADE.zh.md) — 升级流程、发布包布局（版本目录 + `current` 链接）与回滚。
 - [飞书文档](https://larkcommunity.feishu.cn/docx/OaRIdFIRFoLM3xxTmKwcetHqn5e)
 - [docs/GIT_COMMIT_RULES.md](./docs/GIT_COMMIT_RULES.md) — 提交/推送规则与密钥扫描。
 

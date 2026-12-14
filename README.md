@@ -138,6 +138,7 @@ agent and running pid.
 - [README.upstream.md](./README.upstream.md) / [README.upstream.zh.md](./README.upstream.zh.md) —
   the upstream bridge docs, kept verbatim for inherited features.
 - [Feishu walkthrough](https://larkcommunity.feishu.cn/docx/OaRIdFIRFoLM3xxTmKwcetHqn5e)
+- [docs/UPGRADE.zh.md](./docs/UPGRADE.zh.md) — upgrade flow, release-package layout (versioned dirs + a `current` symlink) and rollback.
 - [docs/GIT_COMMIT_RULES.md](./docs/GIT_COMMIT_RULES.md) — commit/push rules and secret scanning.
 
 ## Development
