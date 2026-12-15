@@ -31,6 +31,34 @@ export interface ProfileInfo {
   running: boolean;
 }
 
+/** A capability pack installed in the profile's default workspace. */
+export interface KitInfo {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  installedAt: number;
+  /** Kit ids this pack calls at runtime. */
+  dependsOn: string[];
+  /** Declared dependencies that are not installed (warning only). */
+  missingDeps: string[];
+}
+
+/** A capability pack bundled with the bridge and installable into a workspace. */
+export interface BundledKitInfo {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  requires?: { python?: string };
+}
+
+export interface KitsResponse {
+  workspace: string;
+  kits: KitInfo[];
+  available: BundledKitInfo[];
+}
+
 export interface ModelOption {
   value: string;
   label: string;

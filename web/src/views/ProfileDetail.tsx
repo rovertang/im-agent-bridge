@@ -15,6 +15,7 @@ import {
 } from "@/components/ui/dialog";
 import { toast } from "@/components/ui/sonner";
 import { ConfigView } from "./ConfigView";
+import { KitsCard } from "./KitsCard";
 
 function uptime(ms: number): string {
   const s = Math.floor(ms / 1000);
@@ -168,6 +169,7 @@ export function ProfileDetail({ profile, onBack }: { profile: string; onBack: ()
           )}
         </CardContent>
       </Card>
+      <KitsCard profile={profile} />
       {info?.handler?.kind !== "script" && <ConfigView profile={profile} />}
 
       <Dialog open={confirm} onOpenChange={(o) => !o && setConfirm(false)}>

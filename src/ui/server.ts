@@ -1,9 +1,21 @@
 import { setProfileHandler } from '../cli/commands/plugin';
+import { scaffoldWorkspace } from '../workspace/scaffold';
+import { resolveKitWorkspace, type KitTarget } from '../cli/commands/kit';
 import { listPlugins, pluginSettings, savePluginSettings, resolveScript, readManifest, pluginDirectory } from '../plugins/store';
+import { kitsCatalogueDir, listBundledKits } from '../kits/catalogue';
+import {
+  installKit,
+  listInstalledKits,
+  missingDependencies,
+  syncWorkspaceAgents,
+  uninstallKit,
+} from '../kits/store';
+import { kitId } from '../kits/manifest';
 import { resolveAppPaths as resolvePluginPaths } from '../config/app-paths';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
+import { join } from 'node:path';
 import { log } from '../core/logger';
 import { readActiveProfile } from '../config/profile-store';
 import type { MutableProfileState } from '../config/config-ops';
@@ -122,6 +134,30 @@ async function resolveTargetState(
   return { state: await loadProfileState(profile, deps.rootDir), live: false };
 }
 
+/**
+ * Resolve the workspace a kit action targets.
+ *
+ * Kits live in the profile's default workspace; `resolveKitWorkspace` is the
+ * CLI's existing authority for that lookup. Its errors are CLI-shaped, so map
+ * "profile missing" to 404 and everything else (no default workspace, bad
+ * config) to a readable 400.
+ */
+async function resolveKitTarget(deps: UiServerDeps, profile?: string): Promise<KitTarget> {
+  try {
+    return await resolveKitWorkspace({ rootDir: deps.rootDir, profile });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (/profile 不存在/.test(message)) throw new HttpError(404, message);
+    if (message.includes('没有默认工作区')) {
+      throw new HttpError(
+        400,
+        `profile${profile ? ` ${profile}` : ''} 没有默认工作区（workspaces.default），请先为它配置工作区`,
+      );
+    }
+    throw new HttpError(400, message);
+  }
+}
+
 async function route(
   req: IncomingMessage,
   res: ServerResponse,
@@ -198,6 +234,103 @@ async function route(
       });
     } else {
       sendJson(res, 200, { config: settings.config ?? {} });
+    }
+    return;
+  }
+  // --- kits（能力包）: installed in the profile's default workspace ---
+  if (path === '/api/kits' && g) {
+    const target = await resolveKitTarget(deps, url.searchParams.get('profile') ?? undefined);
+    const kits = await listInstalledKits(target.workspace);
+    const missing = missingDependencies(kits);
+    const installedIds = new Set(kits.map((kit) => kit.id));
+    const available = (await listBundledKits())
+      .filter((kit) => !installedIds.has(kit.id))
+      .map(({ id, name, version, description, requires }) => ({
+        id,
+        name,
+        version,
+        description,
+        ...(requires ? { requires } : {}),
+      }));
+    sendJson(res, 200, {
+      workspace: target.workspace,
+      kits: kits.map(({ id, name, version, description, installedAt, dependsOn }) => ({
+        id,
+        name,
+        version,
+        description,
+        installedAt,
+        dependsOn,
+        missingDeps: missing.get(id) ?? [],
+      })),
+      available,
+    });
+    return;
+  }
+  if (path === '/api/kits/install' && p) {
+    const body = (await readJsonBody(req)) as { profile?: unknown; id?: unknown };
+    const profile = typeof body.profile === 'string' ? body.profile.trim() : '';
+    const requested = typeof body.id === 'string' ? body.id.trim() : '';
+    if (!profile) throw new HttpError(400, '缺少 profile 参数');
+    if (!requested) throw new HttpError(400, '缺少能力包 id');
+    const target = await resolveKitTarget(deps, profile);
+
+    // Only bundled kits are installable from the console: the source directory
+    // comes from the catalogue, never from the request body.
+    const catalogue = await kitsCatalogueDir();
+    const manifest = (await listBundledKits()).find((kit) => kit.id === requested);
+    if (!catalogue || !manifest) throw new HttpError(404, `没有找到内置能力包：${requested}`);
+    try {
+      // Match `kit install`: the routing block only exists inside AGENTS.md, so
+      // make sure the starter contract is there before installing.
+      await scaffoldWorkspace(target.workspace, target.agentKind);
+      await installKit(target.workspace, join(catalogue, manifest.id));
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (message.includes('已安装')) {
+        throw new HttpError(409, `能力包已安装：${manifest.id}；请用 kit update 升级`);
+      }
+      throw new HttpError(400, message);
+    }
+    sendJson(res, 200, { ok: true });
+    return;
+  }
+  if (path === '/api/kits/uninstall' && p) {
+    const body = (await readJsonBody(req)) as { profile?: unknown; id?: unknown; purgeData?: unknown };
+    const profile = typeof body.profile === 'string' ? body.profile.trim() : '';
+    const requested = typeof body.id === 'string' ? body.id.trim() : '';
+    if (!profile) throw new HttpError(400, '缺少 profile 参数');
+    if (!requested) throw new HttpError(400, '缺少能力包 id');
+    let id: string;
+    try {
+      id = kitId(requested);
+    } catch {
+      throw new HttpError(400, `能力包 id 无效：${requested}`);
+    }
+    const target = await resolveKitTarget(deps, profile);
+    try {
+      await uninstallKit(target.workspace, id, { purgeData: body.purgeData === true });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (message.includes('未安装')) throw new HttpError(404, message);
+      if (message.includes('已有数据')) {
+        throw new HttpError(409, '该能力包已有数据，确认一并删除请勾选删除数据');
+      }
+      throw new HttpError(400, message);
+    }
+    sendJson(res, 200, { ok: true });
+    return;
+  }
+  if (path === '/api/kits/sync' && p) {
+    const body = (await readJsonBody(req)) as { profile?: unknown };
+    const profile = typeof body.profile === 'string' ? body.profile.trim() : '';
+    if (!profile) throw new HttpError(400, '缺少 profile 参数');
+    const target = await resolveKitTarget(deps, profile);
+    try {
+      const { changed } = await syncWorkspaceAgents(target.workspace);
+      sendJson(res, 200, { changed });
+    } catch (err) {
+      throw new HttpError(400, err instanceof Error ? err.message : String(err));
     }
     return;
   }
