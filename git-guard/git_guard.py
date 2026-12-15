@@ -17,20 +17,27 @@ import unicodedata
 
 
 HOOKS = {
-    "pre-commit": "staged --identity",
-    "pre-merge-commit": "staged --identity",
-    "pre-applypatch": "staged --identity",
+    "pre-commit": "staged --identity --commit-review",
+    "pre-merge-commit": "staged --identity --commit-review",
+    "pre-applypatch": "staged --identity --commit-review",
     "commit-msg": "message",
     "applypatch-msg": "message",
     "pre-push": "push",
 }
 MAX_BYTES = 16 * 1024 * 1024
+GUARD_VERSION = "1.0.0"
+DEFAULT_SOURCE = "https://github.com/rovertang/rover-vibe-coding.git"
+MANAGED_FILES = ("git_guard.py", "README.md", "AGENTS.snippet.md", "gitignore.fragment")
 CACHE_VERSION = 1
 MAX_BATCH_FILES = 1000
 MAX_BATCH_BYTES = 64 * 1024 * 1024
 PRIVATE_DIR = Path.home() / ".config" / "git-guard"
 PRIVATE_WORDS = PRIVATE_DIR / "private.txt"
-EMAIL = re.compile(r"[\w.!#$%&'*+/=?^\x60{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}", re.I)
+SOURCE_OVERRIDE = PRIVATE_DIR / "source"
+VERSION_PATTERN = re.compile(r'^GUARD_VERSION = "(\d+\.\d+\.\d+)"$', re.M)
+# Quotes and code-span markers delimit an address in prose, so they are not part of
+# the local part even though RFC 5322 atext would accept them.
+EMAIL = re.compile(r"[\w.!#$%&*+/=?^{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}", re.I)
 PUBLIC_EMAIL = re.compile(
     r"(?:[a-z0-9+-]+@users\.noreply\.github\.com|[\w.+-]+@example\.(?:com|org|net))",
     re.I,
@@ -80,6 +87,8 @@ FILE_STEMS = frozenset((
     "id_dsa", "credentials.json", "secrets.json", "blocklist.txt",
 ))
 ENV_EXAMPLES = frozenset((".env.example", ".env.sample", ".env.template"))
+COMMIT_REVIEW_MODES = frozenset(("off", "ask", "on"))
+CHANGELOG_PREFIXES = ("changelog", "history", "changes")
 LFS_HEADER = b"version https://git-lfs.github.com/spec/v1"
 OID = re.compile(rb"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 
@@ -92,11 +101,11 @@ def sha256_hex(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def git(*arguments, data=None, optional=False):
+def git(*arguments, data=None, optional=False, cwd=None):
     env = dict(os.environ, GIT_NO_REPLACE_OBJECTS="1", GIT_LITERAL_PATHSPECS="1")
     result = subprocess.run(
         ["git", *arguments], input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-        env=env, check=False,
+        env=env, check=False, cwd=cwd,
     )
     if result.returncode == 1 and optional:
         return b""
@@ -125,6 +134,29 @@ def ensure_no_custom_hooks():
 def hook_script(program, arguments):
     command = " ".join(shlex.quote(str(arg)) for arg in (sys.executable, program))
     return (f'#!/bin/sh\n# managed by git-guard\nexec {command} {arguments} "$@"\n').encode()
+
+
+def managed_hook(path, program):
+    """Whether a hook is an unmodified wrapper written by this installer.
+
+    Hook arguments can change between releases, so an exact match is too strict when
+    upgrading. A wrapper with the installer header, the expected program and only the
+    trailing "$@" is still ours to rewrite.
+    """
+    if path.is_symlink() or not path.is_file():
+        return False
+    data = path.read_bytes()
+    prefix = b"#!/bin/sh\n# managed by git-guard\nexec "
+    if not data.startswith(prefix) or not data.endswith(b' "$@"\n'):
+        return False
+    command = data[len(prefix):-6].decode("utf-8", "replace")
+    if "\n" in command:
+        return False
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return False
+    return len(words) >= 2 and words[1] == str(program)
 
 
 def write_atomic(path, data, mode):
@@ -163,7 +195,8 @@ def prerequisites():
     scanner = find_scanner()
     scanner_version = check_version(scanner, "version", (8, 19, 0), "Gitleaks")
     print(f"[git-guard] PASS 依赖检查 Git {git_version} / "
-          f"Python {sys.version_info.major}.{sys.version_info.minor} / Gitleaks {scanner_version}")
+          f"Python {sys.version_info.major}.{sys.version_info.minor} / "
+          f"Gitleaks {scanner_version}，git-guard {GUARD_VERSION}")
     return scanner
 
 
@@ -244,7 +277,8 @@ def install(existing_hooks):
     program = state / "git_guard.py"
     wrappers = {hooks / name: hook_script(program, args) for name, args in HOOKS.items()}
     for path, expected in wrappers.items():
-        if path.is_symlink() or (path.exists() and path.read_bytes() != expected):
+        if path.is_symlink() or (path.exists() and path.read_bytes() != expected
+                                 and not managed_hook(path, program)):
             raise GuardError(f"已有 {path.name} Hook。请让仓库维护者合并 Hook。")
     PRIVATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
     state.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -280,14 +314,303 @@ def doctor(existing_hooks):
         path = hooks / name
         if (not path.is_file() or not os.access(path, os.X_OK)
                 or path.read_bytes() != hook_script(program, args)):
-            raise GuardError(f"{name} Hook 校验失败，请用安装时的 Python 检查。")
+            raise GuardError(f"{name} Hook 与当前脚本不一致，请运行 install 更新门禁。")
     guard = Scanner(state, False)
     if scan_batch_with_gitleaks(guard.executable, {"baseline": b"git guard baseline\n"}, state):
         raise GuardError("Gitleaks 的基础测试返回了意外匹配。")
     if existing_hooks:
-        print("[git-guard] PASS 本地检查入口可运行。现有 Hook 的接入状态需实测。")
+        print(f"[git-guard] PASS 本地检查入口可运行，git-guard {GUARD_VERSION}。"
+              "现有 Hook 的接入状态需实测。")
     else:
-        print(f"[git-guard] PASS 已安装 {len(HOOKS)} 个 Hook，Gitleaks 可运行，私人词库可读取。")
+        print(f"[git-guard] PASS 已安装 {len(HOOKS)} 个 Hook，Gitleaks 可运行，"
+              f"私人词库可读取，git-guard {GUARD_VERSION}。")
+    vendored = git_path("--show-toplevel") / "git-guard" / "git_guard.py"
+    installed_version = script_version(program.read_bytes())
+    vendored_version = script_version(vendored.read_bytes()) if vendored.is_file() else None
+    if vendored_version and vendored_version != installed_version:
+        print(f"[git-guard] INFO 已安装副本是 {installed_version or '未版本化'}，"
+              f"仓库模板是 {vendored_version}。请运行 install 或 upgrade。", file=sys.stderr)
+
+
+def script_version(data):
+    match = VERSION_PATTERN.search(data.decode("utf-8", "replace"))
+    return match.group(1) if match else None
+
+
+def version_key(version):
+    return tuple(int(part) for part in version.split("."))
+
+
+def upgrade_source(explicit):
+    if explicit:
+        return explicit
+    environment = os.environ.get("GIT_GUARD_SOURCE", "").strip()
+    if environment:
+        return environment
+    try:
+        stored = SOURCE_OVERRIDE.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        stored = ""
+    return stored or DEFAULT_SOURCE
+
+
+class TemplateSource:
+    """A released git-guard template, from a local Git repository or a clone."""
+
+    def __init__(self, location):
+        self.location = location
+        self.root = None
+        self.temporary = None
+        self.releases = {}
+
+    def __enter__(self):
+        path = Path(self.location).expanduser()
+        if path.is_dir():
+            root = None
+            for candidate in (path, path.parent):
+                if ((candidate / ".git").exists()
+                        and (candidate / "git-guard" / "git_guard.py").is_file()):
+                    root = candidate.resolve()
+                    break
+            if root is None:
+                raise GuardError(f"{self.location} 不是包含 git-guard/ 的 Git 仓库。")
+            self.root = root
+        else:
+            self.temporary = tempfile.mkdtemp(prefix="git-guard-source-")
+            result = subprocess.run(
+                ["git", "clone", "--quiet", self.location, self.temporary],
+                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=False,
+            )
+            if result.returncode:
+                raise GuardError(f"无法获取升级源 {self.location}，请检查网络和地址。")
+            self.root = Path(self.temporary)
+            if not (self.root / "git-guard" / "git_guard.py").is_file():
+                raise GuardError(f"升级源 {self.location} 里没有 git-guard/。")
+        for tag in git("tag", "--list", "v*", cwd=self.root).decode("utf-8").splitlines():
+            match = re.fullmatch(r"v(\d+\.\d+\.\d+)", tag.strip())
+            if match:
+                self.releases[match.group(1)] = tag.strip()
+        if not self.releases:
+            raise GuardError("升级源还没有 vX.Y.Z 发布 tag，请先发布版本。")
+        return self
+
+    def __exit__(self, *_exception):
+        if self.temporary:
+            shutil.rmtree(self.temporary, ignore_errors=True)
+        return False
+
+    def latest(self):
+        return max(self.releases, key=version_key)
+
+    def read(self, version, name):
+        """Return the released bytes of one template file, or None if it has none."""
+        try:
+            return git("show", f"{self.releases[version]}:git-guard/{name}", cwd=self.root)
+        except GuardError:
+            return None
+
+    def known_content(self, data):
+        """Whether the source repository ever contained exactly this file content.
+
+        Unmodified copies of any earlier template are therefore safe to replace,
+        while a project-specific edit is reported instead of being overwritten.
+        """
+        digest = git("hash-object", "--stdin", data=data, cwd=self.root).strip()
+        try:
+            git("cat-file", "-e", digest.decode("ascii"), cwd=self.root)
+        except GuardError:
+            return False
+        return True
+
+
+def target_state(root):
+    directory = git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=root)
+    return Path(os.fsdecode(directory.rstrip(b"\n"))) / "git-guard"
+
+
+def upgrade_plan(root, source, version, force):
+    guard_dir = root / "git-guard"
+    script = guard_dir / "git_guard.py"
+    if not script.is_file():
+        raise GuardError(f"{root} 没有 git-guard/git_guard.py，请先复制模板。")
+    current = script_version(script.read_bytes())
+    if current and version_key(version) < version_key(current) and not force:
+        raise GuardError(f"目标版本 {version} 低于当前版本 {current}；如需回退，请加 --force。")
+    installed = target_state(root) / "git_guard.py"
+    installed_bytes = installed.read_bytes() if installed.is_file() else None
+    entries = []
+    for name in MANAGED_FILES:
+        data = source.read(version, name)
+        path = guard_dir / name
+        if data is None:
+            entries.append((name, path, None, "missing"))
+        elif not path.is_file():
+            entries.append((name, path, data, "create"))
+        elif path.read_bytes() == data:
+            entries.append((name, path, data, "current"))
+        elif (force or source.known_content(path.read_bytes())
+                or (name == "git_guard.py" and installed_bytes == path.read_bytes())):
+            entries.append((name, path, data, "update"))
+        else:
+            entries.append((name, path, data, "conflict"))
+    installed_version = script_version(installed_bytes) if installed_bytes else None
+    return entries, current, installed_version, installed_bytes is not None
+
+
+def reinstall_gate(root):
+    program = root / "git-guard" / "git_guard.py"
+    arguments = [sys.executable, str(program), "install"]
+    if (target_state(root) / "hooks").is_dir():
+        arguments.append("--existing-hooks")
+    result = subprocess.run(arguments, cwd=root, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, check=False)
+    output = (result.stdout + result.stderr).decode("utf-8", "replace").strip()
+    lines = [line for line in output.splitlines() if line.strip()]
+    if result.returncode:
+        raise GuardError(lines[-1].removeprefix("[git-guard] FAIL ") if lines
+                         else "重新安装门禁失败，请运行 doctor。")
+    return lines[-1] if lines else f"[git-guard] PASS 已重装门禁，git-guard {GUARD_VERSION}。"
+
+
+def upgrade_repository(root, source, version, force, dry_run, install, label):
+    entries, current, installed_version, gate_installed = upgrade_plan(
+        root, source, version, force
+    )
+    changes = [(name, action) for name, _path, _data, action in entries
+               if action in ("update", "create")]
+    conflicts = [name for name, _path, _data, action in entries if action == "conflict"]
+    headline = (f"检查 {version}" if current == version
+                else f"升级 {current or '未版本化'} → {version}")
+    print(f"[git-guard] {label}{headline}（{source.releases[version]}，"
+          f"来源 {source.location}）")
+    for name in conflicts:
+        print(f"  {name} 本地内容与模板历史不一致，已跳过，请手工合并")
+    if "git_guard.py" in conflicts:
+        print(f"[git-guard] FAIL {label}git_guard.py 有本地改动，升级已取消。"
+              "确认后用 --force 覆盖。", file=sys.stderr)
+        return False
+    for name, action in changes:
+        print(f"  {name} {'新增' if action == 'create' else '更新'}")
+    if not changes and not conflicts and gate_installed and installed_version == version:
+        print(f"[git-guard] PASS {label}已是最新版本 {version}。")
+        return True
+    if dry_run:
+        print("[git-guard] DRY RUN 未写入文件，也未重装门禁。")
+        return not conflicts
+    for name, path, data, action in entries:
+        if action in ("update", "create"):
+            write_atomic(path, data, 0o644)
+    if not gate_installed:
+        print(f"[git-guard] INFO {label}该仓库还没安装门禁，更新文件后请运行 install。")
+    elif install:
+        print(reinstall_gate(root))
+    else:
+        print(f"[git-guard] INFO {label}已更新文件，未重装门禁（--no-install）。")
+    if git("ls-files", "--", "git-guard", cwd=root):
+        print(f"[git-guard] INFO {label}git-guard/ 有未提交更新，请 review 后提交。")
+    return not conflicts
+
+
+def pending_files(root, source, version):
+    pending = []
+    for name in MANAGED_FILES:
+        data = source.read(version, name)
+        if data is None:
+            continue
+        path = root / "git-guard" / name
+        if not path.is_file() or path.read_bytes() != data:
+            pending.append(name)
+    return pending
+
+
+def report_versions(roots, source, version, labels):
+    drift = 0
+    for root in roots:
+        script = root / "git-guard" / "git_guard.py"
+        if not script.is_file():
+            continue
+        label = labels[root]
+        current = script_version(script.read_bytes())
+        installed_path = target_state(root) / "git_guard.py"
+        gate_installed = installed_path.is_file()
+        installed = (script_version(installed_path.read_bytes())
+                     if gate_installed else None)
+        pending = pending_files(root, source, version)
+        if gate_installed and installed == version and not pending:
+            print(f"[git-guard] PASS {label}本地 {current or '未版本化'}，"
+                  f"已安装 {installed}，与最新版 {version} 一致。")
+        else:
+            drift += 1
+            detail = f"{len(pending)} 个文件待更新" if pending else "安装副本未更新"
+            print(f"[git-guard] INFO {label}本地 {current or '未版本化'}，已安装 "
+                  f"{installed or ('未版本化' if gate_installed else '未安装')}，"
+                  f"最新 {version}，{detail}。")
+    return 0 if not drift else 1
+
+
+def managed_repositories(root):
+    found = []
+    for directory, children, _files in os.walk(root):
+        children[:] = sorted(
+            child for child in children
+            if child not in (".git", "node_modules", ".venv", "venv", "__pycache__",
+                             ".tox", ".mypy_cache")
+        )
+        path = Path(directory)
+        if (path / ".git").exists():
+            children[:] = []
+            if not (path / "git-guard" / "git_guard.py").is_file():
+                continue
+            try:
+                installed = (target_state(path) / "git_guard.py").is_file()
+            except GuardError:
+                installed = False
+            if installed:
+                found.append(path)
+    return found
+
+
+def upgrade_command(args):
+    target = args.target_version
+    if target is not None and not re.fullmatch(r"\d+\.\d+\.\d+", target):
+        raise GuardError("--version 需要 X.Y.Z 形式的版本号。")
+    with TemplateSource(upgrade_source(args.source)) as source:
+        version = target or source.latest()
+        if version not in source.releases:
+            available = ", ".join(sorted(source.releases, key=version_key))
+            raise GuardError(f"升级源没有 {version}；可用版本：{available}。")
+        released = source.read(version, "git_guard.py")
+        if released is None or script_version(released) != version:
+            raise GuardError(f"升级源 {source.releases[version]} 的脚本版本与 tag 不一致，"
+                             "请先修正发布。")
+        if args.all:
+            scan_root = Path(args.all).expanduser().resolve()
+            if not scan_root.is_dir():
+                raise GuardError(f"{args.all} 不是目录。")
+            roots = [path for path in managed_repositories(scan_root)
+                     if path.resolve() != source.root]
+            if not roots:
+                raise GuardError(f"{args.all} 下没有找到已接入门禁的仓库。")
+            labels = {path: os.path.relpath(path, scan_root) + "：" for path in roots}
+        else:
+            root = git_path("--show-toplevel")
+            roots = [root]
+            labels = {root: ""}
+        if args.check:
+            return report_versions(roots, source, version, labels)
+        failed = 0
+        for root in roots:
+            try:
+                if not upgrade_repository(root, source, version, args.force,
+                                          args.dry_run, not args.no_install, labels[root]):
+                    failed += 1
+            except GuardError as error:
+                print(f"[git-guard] FAIL {labels[root]}{error}", file=sys.stderr)
+                failed += 1
+        if len(roots) > 1:
+            print(f"[git-guard] 处理 {len(roots)} 个仓库，{len(roots) - failed} 个完成，"
+                  f"{failed} 个待处理。")
+        return 0 if not failed else 1
 
 
 def normalize(text):
@@ -305,6 +628,18 @@ def private_ip(line):
             if any(address in network for network in PRIVATE_NETWORKS):
                 return True
     return False
+
+
+def find_emails(line):
+    """Yield addresses whose local part is more than punctuation.
+
+    A quoted or backticked file mention such as '@AGENTS.md' would otherwise read as
+    an address with the quote in its local part and block the commit as an
+    unconfirmed email.
+    """
+    for match in EMAIL.finditer(line):
+        if any(character.isalnum() for character in match.group().partition("@")[0]):
+            yield match.group()
 
 
 def literal_secret(line):
@@ -572,7 +907,7 @@ class Scanner:
                 (PHONE.search(line), "疑似中国大陆手机号"),
                 (CN_ID.search(line), "疑似中国大陆身份证号"),
                 (literal_secret(line), "疑似直接写入的凭据"),
-                (any(not self.email_allowed(m.group().lstrip("`")) for m in EMAIL.finditer(line)),
+                (any(not self.email_allowed(address) for address in find_emails(line)),
                  "邮箱待确认"),
                 (any(word in line.casefold() for word in self.words), "本机私人词库"),
             ):
@@ -743,13 +1078,94 @@ def staged_records():
                            "--no-renames", "--diff-filter=AMT", "--"))
 
 
-def scan_staged(scanner, identity):
+def local_config(name):
+    value = git("config", "--local", "--get", name, optional=True)
+    return value.decode("utf-8", "replace").strip()
+
+
+def review_path(root, configured, prefixes):
+    if configured:
+        path = Path(configured)
+        if path.is_absolute():
+            raise GuardError(f"{configured} 必须是仓库内的相对路径。")
+        path = (root / path).resolve()
+        try:
+            path.relative_to(root.resolve())
+        except ValueError:
+            raise GuardError(f"{configured} 必须位于仓库根目录内。") from None
+        return [path] if path.is_file() else []
+    return sorted(
+        (path for path in root.iterdir()
+         if path.is_file() and any(path.name.casefold().startswith(prefix)
+                                   for prefix in prefixes)),
+        key=lambda path: path.name.casefold(),
+    )
+
+
+def review_document(root, label, config_name, prefixes, question, input_stream):
+    candidates = review_path(root, local_config(config_name), prefixes)
+    if candidates:
+        names = ", ".join(path.relative_to(root).as_posix() for path in candidates)
+        prompt = f"已找到{label} {names}。{question} [y/N] "
+    else:
+        prompt = f"未找到{label}候选文件。{question} [y/N] "
+    print(prompt, end="", file=sys.stderr, flush=True)
+    answer = input_stream.readline()
+    return answer.strip().casefold() in {"y", "yes"}
+
+
+def run_commit_review():
+    mode = local_config("git-guard.commitReview").casefold() or "off"
+    if mode not in COMMIT_REVIEW_MODES:
+        values = ", ".join(sorted(COMMIT_REVIEW_MODES))
+        raise GuardError(f"git-guard.commitReview 必须是 {values} 之一。")
+    if mode == "off":
+        return True
+    input_stream = None
+    close_input = False
+    if sys.stdin.isatty():
+        input_stream = sys.stdin
+    else:
+        try:
+            input_stream = open("/dev/tty", encoding="utf-8")
+            close_input = True
+        except OSError:
+            pass
+    if input_stream is None or not sys.stderr.isatty():
+        if mode == "ask":
+            print("[git-guard] INFO 当前提交没有交互终端，已跳过文档确认。", file=sys.stderr)
+            return True
+        raise GuardError("git-guard.commitReview=on 需要交互终端确认 CHANGELOG 和 README。")
+    try:
+        root = git_path("--show-toplevel")
+        changelog_ok = review_document(
+            root, "变更日志", "git-guard.changelog", CHANGELOG_PREFIXES,
+            "是否已检查，并在需要时更新？", input_stream,
+        )
+        readme_ok = review_document(
+            root, "README", "git-guard.readme", ("readme",),
+            "是否已 review，并在需要时更新？", input_stream,
+        )
+        if changelog_ok and readme_ok:
+            print("[git-guard] PASS 已完成变更日志和 README 确认。", file=sys.stderr)
+            return True
+        print("[git-guard] FAIL 请完成变更日志和 README 确认后再提交。", file=sys.stderr)
+        return False
+    finally:
+        if close_input:
+            input_stream.close()
+
+
+def scan_staged(scanner, identity, commit_review=False):
     scanner.scan_snapshot(staged_records(), "暂存区")
     if identity:
         for role in ("AUTHOR", "COMMITTER"):
             value = git("var", f"GIT_{role}_IDENT").decode("utf-8", "replace")
             scan_identity(scanner, role, value)
-    return scanner.finish("提交前")
+    passed = scanner.finish("提交前")
+    if passed and commit_review:
+        return run_commit_review()
+    return passed
 
 
 def scan_identity(scanner, label, value):
@@ -975,14 +1391,30 @@ def main():
         print("[git-guard] FAIL 请安装 Python 3.9 或更新版。", file=sys.stderr)
         return 1
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--version", action="version", version=f"git-guard {GUARD_VERSION}")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("check", help="check Git, Python and Gitleaks")
     for name in ("install", "doctor"):
         command = commands.add_parser(name)
         command.add_argument("--existing-hooks", action="store_true",
                              help="prepare or check entry points for integration with existing hooks")
+    upgrade = commands.add_parser("upgrade", help="update the template to a release and reinstall")
+    upgrade.add_argument("--check", action="store_true",
+                         help="only report local, installed and latest versions")
+    upgrade.add_argument("--version", dest="target_version", metavar="X.Y.Z",
+                         help="release version to apply instead of the latest one")
+    upgrade.add_argument("--source", metavar="PATH_OR_URL",
+                         help="template repository path or Git URL")
+    upgrade.add_argument("--all", metavar="DIRECTORY",
+                         help="upgrade every repository with a gate below this directory")
+    upgrade.add_argument("--force", action="store_true",
+                         help="overwrite locally modified files and allow downgrades")
+    upgrade.add_argument("--dry-run", action="store_true", help="report without writing")
+    upgrade.add_argument("--no-install", action="store_true",
+                         help="update files without reinstalling the gate")
     staged = commands.add_parser("staged")
     staged.add_argument("--identity", action="store_true")
+    staged.add_argument("--commit-review", action="store_true", help=argparse.SUPPRESS)
     staged.add_argument("--show-paths", action="store_true")
     message = commands.add_parser("message")
     message.add_argument("path")
@@ -1002,10 +1434,12 @@ def main():
         if args.command in ("install", "doctor"):
             {"install": install, "doctor": doctor}[args.command](args.existing_hooks)
             return 0
+        if args.command == "upgrade":
+            return upgrade_command(args)
         state, _hooks = repository_paths()
         scanner = Scanner(state, getattr(args, "show_paths", False))
         if args.command == "staged":
-            return 0 if scan_staged(scanner, args.identity) else 1
+            return 0 if scan_staged(scanner, args.identity, args.commit_review) else 1
         if args.command == "message":
             return 0 if scan_message(scanner, args.path) else 1
         if args.command == "review-file":
