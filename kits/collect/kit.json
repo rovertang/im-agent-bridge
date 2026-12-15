@@ -1,0 +1,16 @@
+{
+  "id": "collect",
+  "name": "收集",
+  "version": "1.0.0",
+  "protocolVersion": 1,
+  "kind": "agent-kit",
+  "description": "收集文字、网页、文档、图片、视频和语音，按类别与年份归档",
+  "entry": "scripts/capture.py",
+  "requires": {
+    "python": "3.10"
+  },
+  "provides": [
+    "collect.items"
+  ],
+  "dependsOn": []
+}

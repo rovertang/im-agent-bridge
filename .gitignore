@@ -32,7 +32,8 @@ secrets.enc
 .vscode/
 
 # Local maintenance scripts and unreleased changelog are not part of the package
-scripts/
+# (anchored: kits and plugins keep their own scripts/ directories in the repo)
+/scripts/
 CHANGELOG.md
 tests-smoke/
 
@@ -47,3 +48,6 @@ tests-smoke/
 **/__pycache__/
 **/.pytest_cache/
 **/*.egg-info/
+
+# Design/discussion notes stay out of the repository (not shipped documentation)
+docs/AGENT_EXTENSIONS.zh.md

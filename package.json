@@ -26,6 +26,7 @@
     }
   },
   "files": [
+    "kits",
     "dist",
     "bin",
     "README.md",

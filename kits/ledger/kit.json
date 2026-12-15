@@ -1,0 +1,12 @@
+{
+  "id": "ledger",
+  "name": "记账",
+  "version": "1.0.0",
+  "protocolVersion": 1,
+  "kind": "agent-kit",
+  "description": "简单/标准两种模式的记账，SQLite 保存正式账目并导出 CSV/Markdown",
+  "entry": "scripts/ledger.py",
+  "requires": { "python": "3.10" },
+  "provides": ["ledger.entries"],
+  "dependsOn": []
+}

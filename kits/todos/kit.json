@@ -1,0 +1,12 @@
+{
+  "id": "todos",
+  "name": "记待办",
+  "version": "1.0.0",
+  "protocolVersion": 1,
+  "kind": "agent-kit",
+  "description": "SQLite 保存待办的增删改与完成，提醒通过 Bridge 定时任务下发",
+  "entry": "scripts/todos.py",
+  "requires": { "python": "3.10" },
+  "provides": ["todos.items"],
+  "dependsOn": []
+}

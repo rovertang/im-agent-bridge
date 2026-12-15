@@ -1,0 +1,12 @@
+{
+  "id": "schedules",
+  "name": "定时报告",
+  "version": "1.0.0",
+  "protocolVersion": 1,
+  "kind": "agent-kit",
+  "description": "按周期读取各能力包数据，生成日报/月报并回传微信",
+  "entry": "scripts/schedules.py",
+  "requires": { "python": "3.10" },
+  "provides": ["schedules.reports"],
+  "dependsOn": ["ideas", "ledger", "todos", "collect"]
+}

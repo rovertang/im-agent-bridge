@@ -1,0 +1,12 @@
+{
+  "id": "ideas",
+  "name": "记想法",
+  "version": "1.0.0",
+  "protocolVersion": 1,
+  "kind": "agent-kit",
+  "description": "把确认后的想法保存为按年归档的 Markdown",
+  "entry": "scripts/ideas.py",
+  "requires": { "python": "3.10" },
+  "provides": ["ideas.records"],
+  "dependsOn": []
+}
