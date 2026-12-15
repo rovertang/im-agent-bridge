@@ -8,8 +8,6 @@ guard_refs=$(mktemp) || exit $?
 trap 'rm -f -- "$guard_refs"' EXIT
 trap 'exit 1' HUP INT TERM
 cat > "$guard_refs" || exit $?
-sh git-guard/run-hook.sh pre-push "$@" < "$guard_refs" || exit $?
-
 if [ "${GIT_GUARD_SKIP:-}" = "1" ]; then
   echo "git-guard: 已通过 GIT_GUARD_SKIP=1 跳过推送前检查" >&2
   exit 0

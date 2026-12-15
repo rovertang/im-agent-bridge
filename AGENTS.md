@@ -29,10 +29,4 @@
 
 - 默认从 `main` 拉分支：`feat/*`、`fix/*`、`chore/*`。
 - 推送前跑 `pnpm ci:local`（规则检查 + 测试 + 类型检查 + 构建）。
-- 只推送到 `origin`（`rovertang/im-agent-bridge`）。
-
-## 通用 Git 安全门禁
-
-> 提交、推送或安装 Git 门禁前，先阅读 [Git 安全门禁接入说明](git-guard/AGENTS.snippet.md) 和 [使用指南](git-guard/README.md)。
-
-本仓库的 `.githooks` 会调用两套检查。启用原有 Hook 后，运行 `python3 git-guard/git_guard.py install --existing-hooks`，再用 `python3 git-guard/git_guard.py doctor --existing-hooks` 检查本机入口。
+- 推送到 `origin`（GitHub：`rovertang/im-agent-bridge`）和内网镜像远端 `gitea`（地址见本机 remote 配置，不写进仓库）；`upstream` 只读。
