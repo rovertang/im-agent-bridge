@@ -1,3 +1,4 @@
+import { registerKitCommands } from './commands/kit';
 import { registerPluginCommands } from './commands/plugin';
 import { Command } from 'commander';
 import pkg from '../../package.json';
@@ -86,6 +87,7 @@ const profile = program
   .command('profile')
   .description('Manage local bridge profiles');
 registerPluginCommands(program, profile);
+registerKitCommands(program);
 registerScheduleCommands(program);
 
 profile

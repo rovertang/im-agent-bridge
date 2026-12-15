@@ -157,7 +157,10 @@ export async function startRunFlow(input: StartRunFlowInput): Promise<StartRunFl
               .filter((path): path is string => Boolean(path))
           : undefined,
       stopGraceMs: input.stopGraceMs,
-      env: input.env,
+      // Agent kits resolve their data roots from the workspace the run
+      // actually uses, which may differ from `workspaces.default` after a
+      // `/cd`. Tools invoked inside the session read this instead of guessing.
+      env: { ...input.env, LARK_CHANNEL_WORKSPACE: workspace.cwdRealpath },
       observability: input.observability,
     });
   } catch (err) {

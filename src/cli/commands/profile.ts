@@ -24,7 +24,7 @@ import { writeFileAtomic } from '../../platform/atomic-write';
 import { acquireProfileRuntimeLock, checkRuntimeLock } from '../../runtime/locks';
 import { readAndPrune } from '../../runtime/registry';
 import { listAllProfiles } from '../../runtime/profile-discovery';
-import { scaffoldWorkspace } from '../workspace-scaffold';
+import { describeSeed, seedWorkspace } from '../../kits/seed';
 import {
   normalizeProfileChannelOption,
   resolveProfileRuntime,
@@ -165,15 +165,15 @@ export async function runProfileCreate(
       created.profiles[name]!.handler = handler;
       await saveRootConfig(created, configFile);
     } else if (runtime.profileConfig.workspaces.default) {
-      // Seed AGENTS.md (and CLAUDE.md for claude) so the profile can be
-      // customised from chat without touching bridge code.
-      const scaffold = await scaffoldWorkspace(
+      // Seed the starter AGENTS.md (and CLAUDE.md for claude) plus the built-in
+      // capability packs, so a fresh profile can be used from chat right away
+      // without learning any CLI.
+      const seed = await seedWorkspace(
         runtime.profileConfig.workspaces.default,
         runtime.profileConfig.agentKind,
       );
-      if (scaffold.created.length > 0) {
-        console.log(`已初始化工作区 ${scaffold.workspace}（${scaffold.created.join('、')}）`);
-      }
+      const summary = describeSeed(seed);
+      if (summary) console.log(`已初始化工作区 ${seed.scaffold.workspace}（${summary}）`);
     }
   });
   console.log(`已创建 profile: ${name}`);
@@ -197,12 +197,13 @@ export async function runProfileInitWorkspace(
   if (!workspace) {
     throw new Error(`profile ${name} has no workspaces.default; set one before seeding`);
   }
-  const scaffold = await scaffoldWorkspace(workspace, profile.agentKind);
-  if (scaffold.created.length === 0) {
-    console.log(`工作区已包含约定文件，未改动：${workspace}`);
+  const seed = await seedWorkspace(workspace, profile.agentKind);
+  const summary = describeSeed(seed);
+  if (!summary) {
+    console.log(`工作区已包含约定文件和全部内置能力包，未改动：${workspace}`);
     return;
   }
-  console.log(`已初始化工作区 ${scaffold.workspace}（${scaffold.created.join('、')}）`);
+  console.log(`已初始化工作区 ${seed.scaffold.workspace}（${summary}）`);
 }
 
 export async function runProfileUse(

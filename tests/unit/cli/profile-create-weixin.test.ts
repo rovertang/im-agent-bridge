@@ -6,7 +6,7 @@ import { runProfileCreate, runProfileList } from '../../../src/cli/commands/prof
 import { resolveAppPaths } from '../../../src/config/app-paths';
 import { profileChannelKind } from '../../../src/config/profile-schema';
 import { loadRootConfig } from '../../../src/config/profile-store';
-import { WORKSPACE_CLAUDE_IMPORT } from '../../../src/cli/workspace-scaffold';
+import { WORKSPACE_CLAUDE_IMPORT } from '../../../src/workspace/scaffold';
 import { writeVersionExecutable } from '../../helpers/fake-executable';
 
 const wizard = vi.hoisted(() => ({ runRegistrationWizard: vi.fn() }));

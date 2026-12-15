@@ -27,6 +27,7 @@ import {
   acquireProfileRuntimeLock,
   type AcquiredRuntimeLock,
 } from './locks';
+import { describeSeed, seedWorkspaceIfUninitialized } from '../kits/seed';
 import { resolveProfileRuntime, requireLarkRuntimeCfg } from './profile-runtime';
 import {
   register,
@@ -335,6 +336,23 @@ export class Supervisor {
     }
     const cfg = requireLarkRuntimeCfg(runtime);
     if (!isComplete(cfg)) throw new Error(`profile 配置不完整：${profile}`);
+
+    // Seed a never-initialised workspace (starter AGENTS.md + built-in kits)
+    // before the first run; an already customised workspace is left alone.
+    const workspace = profileConfig.workspaces.default;
+    if (workspace) {
+      try {
+        const seed = await seedWorkspaceIfUninitialized(workspace, profileConfig.agentKind);
+        const summary = seed ? describeSeed(seed) : '';
+        if (summary) console.log(`[${profile}] 已初始化工作区 ${workspace}（${summary}）`);
+      } catch (err) {
+        log.warn('workspace', 'seed-failed', {
+          profile,
+          workspace,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
 
     // Dedupe by app id — two channels for one app fight over event routing.
     for (const m of this.managed.values()) {

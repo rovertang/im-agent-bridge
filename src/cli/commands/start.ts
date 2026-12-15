@@ -26,6 +26,7 @@ import { gcMediaCache } from '../../media/cache';
 import { startUiServer } from '../../ui/server';
 import { readUiSidecar, removeUiSidecar, writeUiSidecar } from '../../ui/sidecar';
 import type { UiServerHandle } from '../../ui/types';
+import { describeSeed, seedWorkspaceIfUninitialized } from '../../kits/seed';
 import { Supervisor } from '../../runtime/supervisor';
 import { acquireHostLock } from '../../runtime/host-lock';
 import { preFlightChecks } from '../preflight';
@@ -124,6 +125,34 @@ export async function runStart(opts: StartOptions): Promise<void> {
   await runClassic(opts);
 }
 
+/**
+ * First-start setup for a workspace that has never been seeded: write the
+ * starter `AGENTS.md` and install the built-in capability packs.
+ *
+ * This is what makes kits zero-step: a brand-new install can be used from chat
+ * without ever running `kit install`. A workspace the user already customised
+ * (it has `AGENTS.md`) is left untouched, and `LARK_CHANNEL_NO_KITS=1` opts out.
+ */
+async function seedWorkspaceOnStart(
+  profileConfig: { workspaces?: { default?: string }; agentKind: Parameters<typeof seedWorkspaceIfUninitialized>[1] },
+  profile: string,
+): Promise<void> {
+  const workspace = profileConfig.workspaces?.default;
+  if (!workspace) return;
+  try {
+    const seed = await seedWorkspaceIfUninitialized(workspace, profileConfig.agentKind);
+    if (!seed) return;
+    const summary = describeSeed(seed);
+    if (summary) console.log(`[${profile}] 已初始化工作区 ${workspace}（${summary}）`);
+  } catch (err) {
+    log.warn('workspace', 'seed-failed', {
+      profile,
+      workspace,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
 const migrationConflictHandler = async (err: unknown): Promise<boolean> => {
   const handled = await promptAndStopActiveBridgeMigrationConflict(err as never, {
     cancelMessage: '已取消启动。',
@@ -146,6 +175,7 @@ async function runClassic(opts: StartOptions): Promise<void> {
   });
   const { configPath, appPaths } = runtime;
   configureLogger({ logsDir: appPaths.logsDir });
+  await seedWorkspaceOnStart(runtime.profileConfig, runtime.profile);
   if (profileChannelKind(runtime.profileConfig) === 'wecom-kf') {
     await runWecomKfClassic(runtime, opts);
     return;

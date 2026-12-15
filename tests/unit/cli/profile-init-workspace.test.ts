@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runProfileCreate, runProfileInitWorkspace } from '../../../src/cli/commands/profile';
-import { WORKSPACE_CLAUDE_IMPORT } from '../../../src/cli/workspace-scaffold';
+import { WORKSPACE_CLAUDE_IMPORT } from '../../../src/workspace/scaffold';
 import { loadRootConfig } from '../../../src/config/profile-store';
 
 const roots: string[] = [];
@@ -34,10 +34,15 @@ describe('profile init-workspace', () => {
     await expect(readFile(join(workspace, 'AGENTS.md'), 'utf8')).resolves.toContain('工作区约定');
     await expect(readFile(join(workspace, 'CLAUDE.md'), 'utf8')).resolves.toBe(WORKSPACE_CLAUDE_IMPORT);
 
-    // A user-edited contract must survive a second run.
+    // A user-edited contract must survive a second run: only the marked kit
+    // routing block is ever appended, and it must not be duplicated.
     await writeFile(join(workspace, 'AGENTS.md'), 'custom\n');
     await runProfileInitWorkspace('wx', { rootDir: root });
-    await expect(readFile(join(workspace, 'AGENTS.md'), 'utf8')).resolves.toBe('custom\n');
+    const once = await readFile(join(workspace, 'AGENTS.md'), 'utf8');
+    expect(once.startsWith('custom\n')).toBe(true);
+    expect(once).toContain('## 已安装能力（kits）');
+    await runProfileInitWorkspace('wx', { rootDir: root });
+    await expect(readFile(join(workspace, 'AGENTS.md'), 'utf8')).resolves.toBe(once);
   });
 
   it('rejects an unknown profile', async () => {
