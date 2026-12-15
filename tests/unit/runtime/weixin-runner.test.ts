@@ -1,4 +1,5 @@
-import { mkdir, mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises';
+import { createCipheriv, randomBytes } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -21,6 +22,7 @@ import { resolveAppPaths } from '../../../src/config/app-paths';
 import { ScheduleStore, schedulesFileFor } from '../../../src/schedule/store';
 import { createDefaultProfileConfig } from '../../../src/config/profile-schema';
 import type { ProfileRuntime } from '../../../src/runtime/profile-runtime';
+import type { WeixinAttachmentLoader } from '../../../src/runtime/weixin-attachments';
 import {
   RunOutboundBudget,
   WEIXIN_MAX_RUN_OUTBOUND_MESSAGES,
@@ -53,6 +55,7 @@ let messageSeq = 0;
 
 afterEach(async () => {
   await Promise.allSettled(runners.splice(0).map((runner) => stopRunner(runner)));
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
@@ -205,6 +208,7 @@ async function makeHarness(options: {
   maxSessionTurns?: number;
   mergeDebounceMs?: number;
   scheduleTickMs?: number;
+  loadAttachments?: WeixinAttachmentLoader;
 } = {}): Promise<Harness> {
   const root = await mkdtemp(join(tmpdir(), 'bridge-weixin-runner-'));
   roots.push(root);
@@ -243,6 +247,7 @@ async function makeHarness(options: {
     port,
     createAgent: () => { if (options.scriptMode) throw new Error("Agent initialized"); return agent; },
     now: () => clock,
+    ...(options.loadAttachments ? { loadAttachments: options.loadAttachments } : {}),
     ...(options.progressDelaysMs ? { progressDelaysMs: options.progressDelaysMs } : {}),
     ...(options.maxSessionTurns !== undefined
       ? { maxSessionTurns: options.maxSessionTurns }
@@ -283,6 +288,74 @@ function nonTextInbound(peer: string): WeixinInboundMessage {
     peer,
     receivedAt: clock,
   };
+}
+
+/** Build a message from raw item objects, optionally with a leading text item. */
+function attachmentInbound(
+  peer: string,
+  items: Array<Record<string, unknown>>,
+  text?: string,
+): WeixinInboundMessage {
+  messageSeq += 1;
+  return {
+    message: {
+      message_id: String(messageSeq),
+      from_user_id: peer,
+      message_type: 1,
+      item_list: [
+        ...(text !== undefined
+          ? [{ type: MessageItemType.TEXT, text_item: { text } }]
+          : []),
+        ...items,
+      ],
+    },
+    peer,
+    receivedAt: clock,
+  };
+}
+
+interface AttachmentFileSpec {
+  kind: string;
+  name: string;
+  content: string;
+}
+
+/** Loader that writes deterministic files into the directory the runner passes. */
+function fileLoader(
+  specs: readonly AttachmentFileSpec[],
+  extras: { error?: string; name?: string; kind?: string }[] = [],
+): { loader: WeixinAttachmentLoader; paths: string[] } {
+  const paths: string[] = [];
+  const loader: WeixinAttachmentLoader = async (_msg, directory) => {
+    await mkdir(directory, { recursive: true });
+    const result = [];
+    for (const spec of specs) {
+      const path = join(directory, spec.name);
+      await writeFile(path, spec.content);
+      paths.push(path);
+      result.push({
+        kind: spec.kind,
+        name: spec.name,
+        path,
+        size: Buffer.byteLength(spec.content),
+      });
+    }
+    for (const extra of extras) {
+      result.push({
+        kind: extra.kind ?? 'file',
+        name: extra.name ?? 'missing.bin',
+        ...(extra.error ? { error: extra.error } : {}),
+      });
+    }
+    return result;
+  };
+  return { loader, paths };
+}
+
+function promptAttachmentEntries(prompt: string): Array<Record<string, unknown>> {
+  const match = prompt.match(/<attachments[^>]*>\n([\s\S]*?)\n<\/attachments>/);
+  if (!match) throw new Error('prompt has no attachments block');
+  return JSON.parse(match[1]!) as Array<Record<string, unknown>>;
 }
 
 async function waitFor(predicate: () => boolean, timeoutMs = 2000): Promise<void> {
@@ -343,13 +416,215 @@ describe('weixin runner access control', () => {
     expect(port.textAt(0)).toContain('friend reply');
   });
 
-  it('replies with a hint for unsupported non-text messages', async () => {
+  it('runs the agent for a non-text item instead of replying with a text-only hint', async () => {
     const { runner, port, agent } = await makeHarness({ ownerId: 'owner-1' });
 
     await runner.handleInbound(nonTextInbound('owner-1'));
+    await runner.whenIdle();
 
-    expect(agent.runs).toHaveLength(0);
-    expect(port.textAt(0)).toContain('只支持文本消息');
+    expect(agent.runs).toHaveLength(1);
+    expect(promptAttachmentEntries(agent.runs[0]!.prompt)).toEqual([
+      {
+        index: 1,
+        kind: 'image',
+        name: 'image.jpg',
+        result: 'failed',
+        error: '微信未提供媒体下载信息',
+      },
+    ]);
+    expect(port.textAt(0)).not.toContain('只支持文本消息');
+  });
+});
+
+describe('weixin runner agent attachments', () => {
+  it('gives the agent a readable path and keeps the temp file until the run ends', async () => {
+    const gate = deferred();
+    const { loader, paths } = fileLoader([
+      { kind: 'image', name: 'photo.jpg', content: 'jpeg' },
+    ]);
+    const { runner, port, agent } = await makeHarness({
+      scripts: [{ gate, events: [{ type: 'final_text', content: '看到了图片' }, doneEvent] }],
+      loadAttachments: loader,
+    });
+
+    await runner.handleInbound(
+      attachmentInbound('owner-1', [{ type: MessageItemType.IMAGE, image_item: {} }]),
+    );
+    await waitFor(() => agent.runs.length === 1);
+    const path = paths[0]!;
+
+    // The run is still gated open: the file must be readable right now.
+    await expect(stat(path)).resolves.toBeTruthy();
+    const prompt = agent.runs[0]?.prompt ?? '';
+    expect(prompt).toContain('<attachments');
+    expect(prompt).toContain('请看下面的附件');
+    expect(prompt).not.toContain('只支持文本消息');
+    expect(promptAttachmentEntries(prompt)).toEqual([
+      {
+        index: 1,
+        kind: 'image',
+        name: 'photo.jpg',
+        path,
+        size: 4,
+        result: 'ok',
+      },
+    ]);
+    expect(port.sent).toHaveLength(0);
+
+    gate.resolve();
+    await runner.whenIdle();
+
+    await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(port.textAt(0)).toContain('看到了图片');
+  });
+
+  it('accepts text plus attachments and keeps their received order', async () => {
+    const { loader } = fileLoader([
+      { kind: 'image', name: 'one.png', content: '1' },
+      { kind: 'image', name: 'two.png', content: '2' },
+      { kind: 'video', name: 'clip.mp4', content: 'video' },
+      { kind: 'file', name: 'report.pdf', content: '%PDF' },
+    ]);
+    const { runner, agent } = await makeHarness({
+      scripts: [{ events: [{ type: 'final_text', content: '按顺序看完了' }, doneEvent] }],
+      loadAttachments: loader,
+    });
+
+    await runner.handleInbound(
+      attachmentInbound(
+        'owner-1',
+        [
+          { type: MessageItemType.IMAGE, image_item: {} },
+          { type: MessageItemType.IMAGE, image_item: {} },
+          { type: MessageItemType.VIDEO, video_item: {} },
+          { type: MessageItemType.FILE, file_item: { file_name: 'report.pdf' } },
+        ],
+        '请按顺序看这些附件',
+      ),
+    );
+    await runner.whenIdle();
+
+    const prompt = agent.runs[0]?.prompt ?? '';
+    expect(prompt).toContain('请按顺序看这些附件');
+    const entries = promptAttachmentEntries(prompt);
+    expect(entries.map((entry) => entry.name)).toEqual([
+      'one.png',
+      'two.png',
+      'clip.mp4',
+      'report.pdf',
+    ]);
+    expect(entries.map((entry) => entry.index)).toEqual([1, 2, 3, 4]);
+    expect(entries.map((entry) => entry.kind)).toEqual(['image', 'image', 'video', 'file']);
+    expect(entries.map((entry) => entry.result)).toEqual(['ok', 'ok', 'ok', 'ok']);
+  });
+
+  it('reports per-item download failures next to successful attachments', async () => {
+    const { loader, paths } = fileLoader(
+      [{ kind: 'image', name: 'ok.png', content: 'x' }],
+      [{ kind: 'file', name: 'broken.pdf', error: '媒体下载 HTTP 403' }],
+    );
+    const { runner, agent } = await makeHarness({
+      scripts: [{ events: [{ type: 'final_text', content: '有附件失败' }, doneEvent] }],
+      loadAttachments: loader,
+    });
+
+    await runner.handleInbound(
+      attachmentInbound(
+        'owner-1',
+        [
+          { type: MessageItemType.IMAGE, image_item: {} },
+          { type: MessageItemType.FILE, file_item: { file_name: 'broken.pdf' } },
+        ],
+        '附件收到了吗',
+      ),
+    );
+    await runner.whenIdle();
+
+    expect(promptAttachmentEntries(agent.runs[0]?.prompt ?? '')).toEqual([
+      {
+        index: 1,
+        kind: 'image',
+        name: 'ok.png',
+        path: paths[0],
+        size: 1,
+        result: 'ok',
+      },
+      {
+        index: 2,
+        kind: 'file',
+        name: 'broken.pdf',
+        result: 'failed',
+        error: '媒体下载 HTTP 403',
+      },
+    ]);
+    // Successful files are still cleaned up after the run.
+    await expect(stat(paths[0]!)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('cleans up temp files when the user stops the run', async () => {
+    const gate = deferred();
+    const { loader, paths } = fileLoader([
+      { kind: 'video', name: 'clip.mp4', content: 'video' },
+    ]);
+    const { runner, port, agent } = await makeHarness({
+      scripts: [{ gate, events: [{ type: 'final_text', content: 'never' }, doneEvent] }],
+      loadAttachments: loader,
+    });
+
+    await runner.handleInbound(
+      attachmentInbound('owner-1', [{ type: MessageItemType.VIDEO, video_item: {} }]),
+    );
+    await waitFor(() => agent.runs.length === 1);
+    await expect(stat(paths[0]!)).resolves.toBeTruthy();
+
+    await runner.handleInbound(inbound('owner-1', '/stop'));
+    await runner.whenIdle();
+
+    await expect(stat(paths[0]!)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(port.textAt(0)).toContain('已请求停止当前运行');
+  });
+
+  it('uses the shared WeChat downloader by default for a PDF attachment', async () => {
+    const key = randomBytes(16);
+    const raw = Buffer.from('%PDF-1.7 example');
+    const cipher = createCipheriv('aes-128-ecb', key, null);
+    const encrypted = Buffer.concat([cipher.update(raw), cipher.final()]);
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array(encrypted))));
+    const gate = deferred();
+    const { runner, agent } = await makeHarness({
+      scripts: [{ gate, events: [{ type: 'final_text', content: 'PDF 已读' }, doneEvent] }],
+    });
+
+    await runner.handleInbound(
+      attachmentInbound('owner-1', [
+        {
+          type: MessageItemType.FILE,
+          file_item: {
+            file_name: 'report.pdf',
+            media: {
+              full_url: 'https://novac2c.cdn.weixin.qq.com/c2c/download',
+              aes_key: key.toString('base64'),
+            },
+          },
+        },
+      ]),
+    );
+    await waitFor(() => agent.runs.length === 1);
+
+    const [entry] = promptAttachmentEntries(agent.runs[0]?.prompt ?? '');
+    expect(entry).toMatchObject({
+      index: 1,
+      kind: 'file',
+      name: 'report.pdf',
+      result: 'ok',
+    });
+    const path = String(entry?.path);
+    expect(path).toMatch(/-report\.pdf$/);
+    expect(await readFile(path)).toEqual(raw);
+
+    gate.resolve();
+    await runner.whenIdle();
+    await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 });
 

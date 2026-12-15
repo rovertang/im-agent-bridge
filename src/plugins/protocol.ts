@@ -8,6 +8,8 @@ export interface ScriptAttachment {
   kind: string;
   name: string;
   path?: string;
+  /** Decoded byte length when the download succeeded. */
+  size?: number;
   error?: string;
 }
 

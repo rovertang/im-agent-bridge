@@ -40,6 +40,15 @@ import { ScheduleStore, schedulesFileFor, type ScheduleEntry } from '../schedule
 import { createRuntimeAgent } from './agent-runtime';
 import type { ProfileRuntime } from './profile-runtime';
 import { RunExecutor, type RunExecution } from './run-executor';
+import {
+  buildWeixinAgentPrompt,
+  hasWeixinAttachments,
+  removeWeixinAttachmentFiles,
+  toPolicyAttachments,
+  toPromptAttachments,
+  type WeixinAttachmentLoader,
+  type WeixinPromptAttachment,
+} from './weixin-attachments';
 
 export interface WeixinRunnerDeps {
   runtime: ProfileRuntime;
@@ -47,6 +56,11 @@ export interface WeixinRunnerDeps {
   port: WeixinChannelPort;
   /** Injectable agent factory (tests pass a fake agent). */
   createAgent?: () => AgentAdapter;
+  /**
+   * Test seam: download inbound media. Defaults to the shared WeChat
+   * downloader (`weixinAttachments`), the same pipeline Script mode uses.
+   */
+  loadAttachments?: WeixinAttachmentLoader;
   /** Injectable clock (tests pass a deterministic one). */
   now?: () => number;
   /** Test seam: progress-message thresholds (ms). Defaults to [8s, 20s]. */
@@ -133,7 +147,7 @@ export const WEIXIN_MERGE_DEBOUNCE_MS = 600;
 /** Cap so a steady stream of short messages cannot postpone the run forever. */
 export const WEIXIN_MERGE_MAX_WAIT_MS = 2_000;
 
-const TEXT_ONLY_HINT = '目前只支持文本消息，图片/文件将在后续版本支持。';
+const TEXT_ONLY_HINT = '目前只能处理文字、图片、语音、视频和文件消息。';
 
 /**
  * Soft-guidance threshold, in user↔bot rounds, for suggesting `/new`.
@@ -312,6 +326,7 @@ class WeixinRunnerImpl implements WeixinRunner {
   private readonly port: WeixinChannelPort;
   private readonly now: () => number;
   private readonly agent!: AgentAdapter;
+  private readonly loadAttachments: WeixinAttachmentLoader;
   private script?: ScriptDispatcher;
   private scriptReady?: Promise<void>;
   private readonly scriptTyping = new Map<string, ScriptTyping>();
@@ -347,6 +362,7 @@ class WeixinRunnerImpl implements WeixinRunner {
     this.port = deps.port;
     this.now = deps.now ?? Date.now;
     this.startedAt = this.now();
+    this.loadAttachments = deps.loadAttachments ?? weixinAttachments;
     this.maxSessionTurns = Math.max(1, deps.maxSessionTurns ?? WEIXIN_MAX_SESSION_TURNS);
     this.progressDelaysMs = deps.progressDelaysMs ?? WEIXIN_PROGRESS_DELAYS_MS;
     this.mergeDebounceMs = Math.max(0, deps.mergeDebounceMs ?? WEIXIN_MERGE_DEBOUNCE_MS);
@@ -413,7 +429,7 @@ class WeixinRunnerImpl implements WeixinRunner {
       const finishTyping = this.beginScriptTyping(msg.peer);
       let queued = false;
       try {
-        const attachments = await weixinAttachments(msg, this.runtime.appPaths.mediaDir, this.runtime.profileConfig.attachments);
+        const attachments = await this.loadAttachments(msg, this.runtime.appPaths.mediaDir, this.runtime.profileConfig.attachments);
         try {
           queued = await this.script.accept({
             protocolVersion: 1, channel: 'weixin', profile: this.runtime.profile,
@@ -432,7 +448,8 @@ class WeixinRunnerImpl implements WeixinRunner {
       return;
     }
     const text = extractInboundText(msg);
-    if (!text) {
+    const attachmentsPresent = hasWeixinAttachments(msg);
+    if (!text && !attachmentsPresent) {
       await this.send(msg.peer, TEXT_ONLY_HINT, msg.contextToken);
       return;
     }
@@ -443,8 +460,14 @@ class WeixinRunnerImpl implements WeixinRunner {
 
     await this.ensureQuotes();
     const messageId = msg.message.message_id?.trim();
-    if (messageId) {
+    if (messageId && text) {
       this.quotes.record(msg.peer, { id: messageId, text, kind: 'user' });
+    }
+    if (attachmentsPresent) {
+      // Attachments are downloaded inside the run so the long-poll loop is not
+      // blocked by a slow CDN; the temp files stay put until the run ends.
+      this.enqueueAttachmentRun(msg, text, access);
+      return;
     }
     this.enqueueText(msg, text, access);
   }
@@ -520,16 +543,57 @@ class WeixinRunnerImpl implements WeixinRunner {
     });
   }
 
+  /**
+   * Queue one message that carries attachments.
+   *
+   * Attachment messages are never merged into a text burst: the files have to
+   * stay associated with this exact message and in its item order. Any text
+   * still inside the debounce window is submitted first so the conversation
+   * still runs in arrival order.
+   */
+  private enqueueAttachmentRun(
+    msg: WeixinInboundMessage,
+    text: string,
+    access: AccessDecision,
+  ): void {
+    if (this.stopped) return;
+    const quoted = this.buildQuotedContext(msg);
+    const prompt = quoted ? `${quoted}\n\n${text}` : text;
+    this.flushPendingMergeBefore(msg.peer);
+    const task = async (): Promise<void> => {
+      if (this.stopped) return;
+      await this.ensureTurns();
+      const turn = this.turns.increment(msg.peer);
+      this.scheduleRun(msg, prompt, access, turn);
+    };
+    this.mergeTail = this.mergeTail.then(task, task).catch((err: unknown) => {
+      log.fail('weixin', err, { step: 'attachment-enqueue', profile: this.runtime.profile });
+    });
+  }
+
+  /** Flush a peer's debounce buffer immediately, before another message. */
+  private flushPendingMergeBefore(peer: string): void {
+    const merge = this.pendingMerges.get(peer);
+    if (!merge) return;
+    this.pendingMerges.delete(peer);
+    clearTimeout(merge.timer);
+    this.chainMerge(merge, 'merge-flush-before-attachment');
+  }
+
+  private chainMerge(merge: PendingMerge, step: string): void {
+    this.mergeTail = this.mergeTail
+      .then(() => this.submitMerge(merge))
+      .catch((err: unknown) => {
+        log.fail('weixin', err, { step, profile: this.runtime.profile });
+      });
+  }
+
   private flushMerge(peer: string): void {
     const merge = this.pendingMerges.get(peer);
     if (!merge) return;
     this.pendingMerges.delete(peer);
     clearTimeout(merge.timer);
-    this.mergeTail = this.mergeTail
-      .then(() => this.submitMerge(merge))
-      .catch((err: unknown) => {
-        log.fail('weixin', err, { step: 'merge-flush', profile: this.runtime.profile });
-      });
+    this.chainMerge(merge, 'merge-flush');
   }
 
   private flushAllMerges(): void {
@@ -563,10 +627,15 @@ class WeixinRunnerImpl implements WeixinRunner {
     // enqueued while we were awaiting the previous tail must also settle.
     for (;;) {
       this.flushAllMerges();
-      await this.mergeTail;
+      const mergeTail = this.mergeTail;
+      await mergeTail;
       const tail = this.tail;
       await tail.catch(() => undefined);
-      if (tail === this.tail && this.pendingMerges.size === 0) return;
+      if (
+        tail === this.tail &&
+        mergeTail === this.mergeTail &&
+        this.pendingMerges.size === 0
+      ) return;
     }
   }
 
@@ -587,6 +656,8 @@ class WeixinRunnerImpl implements WeixinRunner {
       });
     }
     // Queued tasks observe `stopped` and return immediately, so this settles fast.
+    // `mergeTail` owns attachment enqueue work before it reaches `tail`.
+    await this.mergeTail.catch(() => undefined);
     await this.tail.catch(() => undefined);
     if (this.storesPromise) {
       const stores = await this.storesPromise.catch(() => undefined);
@@ -783,12 +854,18 @@ class WeixinRunnerImpl implements WeixinRunner {
     const toolNames = new Map<string, number>();
     const progressTimers: NodeJS.Timeout[] = [];
     let execution: RunExecution | undefined;
+    let promptAttachments: WeixinPromptAttachment[] = [];
     try {
+      promptAttachments = await this.downloadAttachments(msg);
+      const agentPrompt =
+        promptAttachments.length > 0
+          ? buildWeixinAgentPrompt(prompt, promptAttachments)
+          : prompt;
       const result = await startRunFlow({
         scopeId,
         scope: { source: 'im', chatId: msg.peer, actorId: msg.peer },
-        prompt,
-        attachments: [],
+        prompt: agentPrompt,
+        attachments: toPolicyAttachments(promptAttachments),
         access,
         capability: this.capability,
         profileConfig: this.runtime.profileConfig,
@@ -859,6 +936,53 @@ class WeixinRunnerImpl implements WeixinRunner {
       for (const timer of progressTimers) clearTimeout(timer);
       if (this.current === execution) this.current = undefined;
       await this.stopTyping(typing);
+      // The agent event stream has ended (normal, error or interrupted), so
+      // the prompt's temp files are no longer needed.
+      await removeWeixinAttachmentFiles(promptAttachments);
+    }
+  }
+
+  /**
+   * Download this message's attachments through the shared WeChat pipeline.
+   *
+   * Failures are kept as ordered entries with `result: 'failed'`, so the agent
+   * still receives a per-item outcome instead of the message being dropped.
+   */
+  private async downloadAttachments(
+    msg: WeixinInboundMessage,
+  ): Promise<WeixinPromptAttachment[]> {
+    if (!hasWeixinAttachments(msg)) return [];
+    try {
+      const downloaded = await this.loadAttachments(
+        msg,
+        this.runtime.appPaths.mediaDir,
+        this.runtime.profileConfig.attachments,
+      );
+      const entries = toPromptAttachments(downloaded);
+      // A pure-attachment run must still carry an explicit outcome; an empty
+      // list would otherwise degrade to an empty prompt.
+      return entries.length > 0
+        ? entries
+        : [
+            {
+              index: 1,
+              kind: 'unknown',
+              name: 'attachment',
+              result: 'failed',
+              error: '未取得附件',
+            },
+          ];
+    } catch (err) {
+      log.fail('weixin', err, { step: 'attachment-download', profile: this.runtime.profile });
+      return [
+        {
+          index: 1,
+          kind: 'unknown',
+          name: 'attachment',
+          result: 'failed',
+          error: '附件下载失败',
+        },
+      ];
     }
   }
 
@@ -1018,7 +1142,7 @@ class WeixinRunnerImpl implements WeixinRunner {
   }
 }
 
-/** Extract the plain text of an inbound message (text items only for now). */
+/** Extract the plain text of an inbound message (attachments are handled separately). */
 export function extractInboundText(msg: WeixinInboundMessage): string {
   const parts: string[] = [];
   for (const item of msg.message.item_list ?? []) {

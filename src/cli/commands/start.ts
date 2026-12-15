@@ -240,9 +240,9 @@ async function runWeixinClassic(runtime: ProfileRuntime, opts: StartOptions): Pr
   if (!handle) throw new Error('weixin transport did not start');
   const mode = runtime.profileConfig.handler?.kind === 'script'
     ? '脚本模式 + /help /status'
-    : '文本对话 + /help /new /stop /status';
+    : '文字/附件对话 + /help /new /stop /status';
   console.log(`✓ profile「${runtime.profile}」微信渠道已上线（${mode}）`);
-  console.log('  在微信里直接发消息即可；Ctrl-C 退出。');
+  console.log('  在微信里直接发消息或附件即可；Ctrl-C 退出。');
   const signal = await waitForShutdownSignal();
   console.log(`\n收到 ${signal}，正在关闭微信渠道...`);
   await handle.stop();

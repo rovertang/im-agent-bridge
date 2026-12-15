@@ -13,8 +13,8 @@ import { redactLocalPaths } from '../../core/path-privacy';
  * ignores that. Every outbound chunk gets a fresh `client_id` (the
  * idempotency key) and is sent with `message_state: FINISH`.
  *
- * Inbound media is downloaded by the script runner. Outbound media remains
- * unsupported by the port.
+ * Inbound media is downloaded by the runner (both Script and Agent modes).
+ * Outbound media remains unsupported by the port.
  */
 import { randomBytes } from 'node:crypto';
 
@@ -104,8 +104,8 @@ function sleep(ms: number): Promise<void> {
 /** Capabilities of the WeChat (iLink bot) channel. */
 export const WEIXIN_CAPABILITIES: ChannelCapabilities = {
   inbound: {
-    // Only text items reach agent runs today (see `extractInboundText`); the
-    // inbound image/file decrypt pipeline is not implemented yet.
+    // Images/voice/video/files are downloaded and decrypted by the runner,
+    // then handed to Agent (and Script) runs as local paths.
     media: true,
     mentions: false,
     quotes: true,

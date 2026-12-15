@@ -73,8 +73,9 @@ export interface CDNMedia {
 /**
  * Inbound image item.
  *
- * TODO(media): decrypt `media.full_url` with AES-128-ECB using the raw hex
- * `aeskey` (32 chars), then hand the bytes to the media pipeline.
+ * `media.full_url` is fetched and decrypted (AES-128-ECB) with the raw hex
+ * `aeskey` by `plugins/inbound-media.ts`; bytes are then handed to the media
+ * pipeline for Script and Agent runs.
  */
 export interface ImageItem {
   media?: CDNMedia;

@@ -52,9 +52,43 @@ async function boundedDownload(url: URL, max: number): Promise<Buffer> {
   return Buffer.concat(chunks);
 }
 
-async function saveMedia(directory: string, bytes: Buffer): Promise<string> {
+const FALLBACK_EXTENSION: Record<string, string> = {
+  image: 'jpg',
+  voice: 'silk',
+  video: 'mp4',
+  file: 'bin',
+  unknown: 'bin',
+};
+
+/**
+ * Build a unique, readable temp filename.
+ *
+ * The original client-supplied name is untrusted: strip path separators,
+ * control characters and Windows-reserved characters, then prefix a UUID so
+ * two attachments with the same name can never collide. Keeping the original
+ * stem and extension lets an agent infer the type (`report.pdf`, `clip.mp4`)
+ * without guessing from an opaque cache name.
+ */
+function temporaryFileName(name: string, kind: string): string {
+  const base = name.split(/[\\/]/).pop() ?? '';
+  let safe = base
+    .replace(/[\u0000-\u001f\u007f<>:"/\\|?*]/g, '_')
+    .replace(/^\.+/, '')
+    .replace(/[. ]+$/, '')
+    .trim();
+  if (safe === '') safe = kind || 'attachment';
+  if (!/\.[A-Za-z0-9]{1,12}$/.test(safe)) safe += `.${FALLBACK_EXTENSION[kind] ?? 'bin'}`;
+  return `${randomUUID()}-${safe.slice(0, 140)}`;
+}
+
+async function saveMedia(
+  directory: string,
+  bytes: Buffer,
+  name: string,
+  kind: string,
+): Promise<string> {
   await mkdir(directory, { recursive: true, mode: 0o700 });
-  const path = join(directory, randomUUID() + '.media');
+  const path = join(directory, temporaryFileName(name, kind));
   await writeFile(path, bytes, { mode: 0o600, flag: 'wx' });
   return path;
 }
@@ -98,7 +132,7 @@ export async function weixinAttachments(msg: WeixinInboundMessage, directory: st
       }
       if (bytes.length > max) throw sizeExceeded(max, bytes.length);
       remaining -= bytes.length;
-      results.push({ kind, name, path: await saveMedia(directory, bytes) });
+      results.push({ kind, name, path: await saveMedia(directory, bytes, name, kind), size: bytes.length });
     } catch (err) {
       results.push({ kind, name, error: err instanceof MediaError ? err.message : '媒体保存失败' });
     }
@@ -124,7 +158,7 @@ export async function wecomAttachments(msg: WecomKfInboundMessage, client: Wecom
       } catch { /* binary file */ }
     }
     const name = ({ image: 'image.jpg', voice: 'voice.amr', video: 'video.mp4' } as Record<string, string>)[kind] ?? 'attachment';
-    return [{ kind, name, path: await saveMedia(directory, bytes) }];
+    return [{ kind, name, path: await saveMedia(directory, bytes, name, kind), size: bytes.length }];
   } catch (err) {
     return [{ kind, name: kind, error: err instanceof MediaError ? err.message : 'Media download failed' }];
   }
