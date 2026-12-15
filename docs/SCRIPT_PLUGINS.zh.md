@@ -113,7 +113,7 @@ node dist/cli.js profile handler demo script \
 }
 ```
 
-可选字段 sentAt 为平台发送时间（毫秒），quote 为已取得的引用文字。附件有 kind、name 和 path，下载失败时携带 error。处理结果为：
+可选字段 sentAt 为平台发送时间（毫秒），quote 为已取得的引用文字。附件有 kind、name、path 和 size（下载成功时的字节数），下载失败时携带 error。处理结果为：
 
 ```json
 {"status":"ok","reply":"已保存"}
@@ -125,4 +125,8 @@ status 支持 ok、partial、error。退出码非零、超时和无效 JSON 被�
 
 ## 渠道媒体
 
-微信 iLink 使用 CDN 下载与协议 AES 解密，语音保持原始编码。微信客服使用媒体 API，Lark 使用已有资源下载机制。下载受渠道、配置附件大小、数量与平台授权限制。未取得文件时返回失败记录。当前功能以保存原始媒体为主，Agent 模式媒体处理保持原有能力。插件任务默认超时 180 秒。
+微信 iLink 使用 CDN 下载与协议 AES 解密，语音保持原始编码。微信客服使用媒体 API，Lark 使用已有资源下载机制。下载受渠道、配置附件大小、数量与平台授权限制。未取得文件时返回失败记录。插件任务默认超时 180 秒。
+
+微信 iLink 的 Agent 模式复用同一套下载解密能力：同一条消息内的附件按接收顺序交给 Agent，prompt 的
+`<attachments>` 块给出本地路径、原文件名、类型和逐项下载结果；纯附件消息也会触发运行。临时文件保留到该次
+Agent 运行结束（含失败和 `/stop` 中断）后清理。

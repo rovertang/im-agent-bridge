@@ -21,8 +21,10 @@ Upstream baseline verified on 2026-12-06 against [`5898681`](https://github.com/
 - **DeepSeek Harness backend.** `dsh` joins `claude` and `codex`: session continuity through DSH
   session ids, provider/model selected through generated `--patch` overlays, and the API key stays in
   DSH's own credential store — the bridge never copies it.
-- **WeChat iLink channel.** A second channel next to Feishu: text DMs, typing indicator, quoted-message
-  context, progress messages, rate limiting and gentle turn-count reminders.
+- **WeChat iLink channel.** A second channel next to Feishu: text DMs, image/voice/video/file attachments,
+  typing indicator, quoted-message context, progress messages, rate limiting and gentle turn-count
+  reminders. Attachments are downloaded in the order they appear in one message; the agent receives the
+  local path, original filename, kind and a per-item download result, and temp files survive until the run ends.
 - **WeCom Kefu channel (微信客服).** A third channel: a WeChat user opens a customer-service link,
   WeCom pushes events to your bridge, the bridge drains messages into an agent run and replies with
   `kf/send_msg`. Useful when you want a scan-or-click entry point for people outside your team.
