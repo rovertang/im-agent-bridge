@@ -43,15 +43,16 @@
     "test:unit": "vitest run tests/unit --passWithNoTests",
     "test:integration": "vitest run tests/integration --passWithNoTests",
     "test:process": "vitest run tests/process --passWithNoTests",
-    "ci:local": "git diff --check && pnpm git:self-test && pnpm git:check && pnpm test && pnpm typecheck && pnpm build",
+    "ci:local": "git diff --check && pnpm git:self-test && pnpm git:check:staged && pnpm test && pnpm typecheck && pnpm build",
     "ci:platform": "pnpm test && pnpm typecheck && pnpm build",
-    "git:check": "node tools/git-guard/check.mjs --all",
-    "git:check:staged": "node tools/git-guard/check.mjs --staged",
-    "git:self-test": "node tools/git-guard/check.mjs --self-test",
-    "hooks:install": "node tools/git-guard/install.mjs",
-    "hooks:check": "node tools/git-guard/install.mjs --check",
+    "git:check": "python3 git-guard/git_guard.py history HEAD",
+    "git:check:staged": "python3 git-guard/git_guard.py staged",
+    "git:self-test": "python3 git-guard/git_guard.py check",
+    "hooks:install": "python3 git-guard/git_guard.py install --existing-hooks",
+    "hooks:check": "python3 git-guard/git_guard.py doctor --existing-hooks",
     "prepare": "npm run build",
-    "prepublishOnly": "pnpm typecheck && pnpm build"
+    "prepublishOnly": "pnpm typecheck && pnpm build",
+    "git:ci-scan": "node tools/git-guard/check.mjs --self-test && node tools/git-guard/check.mjs --all"
   },
   "dependencies": {
     "@clack/prompts": "^1.4.0",

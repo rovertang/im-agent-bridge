@@ -1,34 +1,17 @@
 #!/bin/sh
-# git-guard：推送前检查（远端白名单 / SSH 私钥权限 / 待推送提交与文件）
-# 安装：pnpm hooks:install    紧急跳过：GIT_GUARD_SKIP=1 git push ...
+# git-guard：推送前检查（隐私 / 权限 / 密钥 / 敏感信息 + 推送目标）
+# 安装：python3 git-guard/git_guard.py install --existing-hooks
 # 规则说明：docs/GIT_COMMIT_RULES.md
 set -u
 
-guard_refs=$(mktemp) || exit $?
-trap 'rm -f -- "$guard_refs"' EXIT
-trap 'exit 1' HUP INT TERM
-cat > "$guard_refs" || exit $?
-if [ "${GIT_GUARD_SKIP:-}" = "1" ]; then
-  echo "git-guard: 已通过 GIT_GUARD_SKIP=1 跳过推送前检查" >&2
-  exit 0
-fi
+# 远端白名单：只允许推送本项目自己的仓库（origin 与内网镜像），禁止 upstream。
+url=${2:-}
+case "$url" in
+  *rovertang/im-agent-bridge*) ;;
+  *)
+    echo "git-guard: 拒绝推送：$url 不是本项目自己的仓库（只允许 origin 与内网镜像）" >&2
+    exit 1
+    ;;
+esac
 
-ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
-GUARD="$ROOT/tools/git-guard/check.mjs"
-
-[ -f "$GUARD" ] || {
-  echo "git-guard: 未找到 $GUARD，跳过检查" >&2
-  exit 0
-}
-
-command -v node >/dev/null 2>&1 || {
-  echo "git-guard: 未检测到 node，跳过检查（建议安装 Node.js >= 20）" >&2
-  exit 0
-}
-
-# $1 = 远端名，$2 = 远端 URL；标准输入为待推送引用列表
-guard_local_dir=$(git rev-parse --path-format=absolute --git-common-dir) || exit $?
-if [ -z "${GIT_GUARD_IGNORE:-}" ] && [ -f "$guard_local_dir/git-guard/project-ignore" ]; then
-  export GIT_GUARD_IGNORE="$guard_local_dir/git-guard/project-ignore"
-fi
-node "$GUARD" --pre-push "$1" "${2:-}" < "$guard_refs"
+exec sh git-guard/run-hook.sh pre-push "$@"
