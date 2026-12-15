@@ -143,6 +143,33 @@ class LedgerTests(unittest.TestCase):
             ledger.import_standard_backup(backup, confirm=True)
         self.assertIn("only standard backups", str(caught.exception))
 
+    def test_export_active_rebuilds_simple_views(self):
+        ledger = Ledger(self.root)
+        ledger.add_simple(amount=32, description="午饭")
+        for name in ("ledger.csv", "ledger.md"):
+            (self.root / name).unlink()
+
+        ledger.export_active()
+
+        self.assertTrue((self.root / "ledger.csv").exists())
+        self.assertIn("午饭", (self.root / "ledger.md").read_text(encoding="utf-8"))
+
+    def test_export_active_rebuilds_standard_views_and_keeps_accounts(self):
+        ledger = Ledger(self.root)
+        ledger.init("standard")
+        ledger.add_account(name="储蓄卡", account_id="salary", opening_date="2026-12-14")
+        ledger.add(
+            date="2026-12-14", direction="支出", amount=32, account="储蓄卡", description="午饭",
+        )
+        for name in ("ledger.csv", "ledger.md", "accounts.csv"):
+            (self.root / name).unlink()
+
+        ledger.export_active()
+
+        self.assertTrue((self.root / "ledger.csv").exists())
+        self.assertTrue((self.root / "accounts.csv").exists())
+        self.assertIn("午饭", (self.root / "ledger.md").read_text(encoding="utf-8"))
+
     def test_reinitialize_preserves_backup_directory(self):
         self.root.mkdir()
         (self.root / "backups").mkdir()

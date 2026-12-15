@@ -81,6 +81,12 @@ python3 kits/ledger/scripts/ledger.py balances
 
 这些文件都是自动生成的，不要手工修改；需要改账时追加修正、退款或冲销记录。
 
+每次写入都会自动重建这些文件。如果文件被手工删掉或改坏，用下面的命令重建（跟随当前模式，简单模式只重建简单视图，标准模式额外重建 `accounts.csv`；不碰 `ledger.db`）：
+
+```bash
+python3 kits/ledger/scripts/ledger.py export
+```
+
 ## 对其他能力包的公开入口
 
 - 查看当前模式：`python3 kits/ledger/scripts/ledger.py mode`

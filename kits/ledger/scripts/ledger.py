@@ -710,6 +710,18 @@ class Ledger:
                 result.append((Account(**dict(row)), _amount_text(balance)))
         return result
 
+    def export_active(self) -> None:
+        """Regenerate the derived views for whichever mode is active.
+
+        Writes already refresh the views, so this exists to rebuild them when
+        they were deleted or edited by hand. It used to be standard-only, which
+        made `export` fail in simple mode for no user-visible reason.
+        """
+        if self.mode() == "simple":
+            self.export_simple()
+        else:
+            self.export()
+
     def export(self) -> None:
         """Regenerate total CSV, account CSV, total Markdown, and monthly views."""
         self._require_mode("standard")
@@ -848,7 +860,7 @@ def main(argv: Iterable[str] | None = None) -> int:
             count = ledger.import_standard_backup(args.backup, confirm=args.confirm)
             print(f"imported {count} entries")
         elif args.command == "export":
-            ledger.export()
+            ledger.export_active()
             print(
                 "exported "
                 f"{_display_path(ledger.ledger_csv_path)}, "
