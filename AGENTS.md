@@ -30,3 +30,4 @@
 - 默认从 `main` 拉分支：`feat/*`、`fix/*`、`chore/*`。
 - 推送前跑 `pnpm ci:local`（规则检查 + 测试 + 类型检查 + 构建）。
 - 推送到 `origin`（GitHub：`rovertang/im-agent-bridge`）和内网镜像远端 `gitea`（地址见本机 remote 配置，不写进仓库）；`upstream` 只读。
+- 推送前检查默认只允许 `origin`。内网镜像属于本机例外，写在本机 `<git 目录>/git-guard/project-ignore` 的 `remote:` 行（不入库）；换机器或换克隆时按同样方式补一条，不要把它写进 `.gitguardignore`。
