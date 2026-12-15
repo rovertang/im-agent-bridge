@@ -32,6 +32,12 @@ Upstream baseline verified on 2026-12-06 against [`5898681`](https://github.com/
 - **Script profiles and capture plugin.** Run trusted local message handlers without an agent,
   with durable work queues and text, URL and media collection. Capture is model-free. See the [script guide](docs/SCRIPT_PLUGINS.zh.md).
 
+- **Agent kits.** Capability packs for agent mode (ideas, ledger, todos, collect, scheduled reports):
+  business rules in `AGENTS.md`, deterministic Python tools, and data that stays inside the profile
+  workspace. They ship with the bridge and are installed into a new profile automatically;
+  `kit install/update/uninstall` remains available and touches only the workspace. See the
+  [agent kits guide](docs/AGENT_KITS.zh.md).
+
 ## Three channels, independent by design
 
 | | Feishu / Lark | WeChat iLink | WeCom Kefu |

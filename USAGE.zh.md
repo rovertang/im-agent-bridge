@@ -690,6 +690,7 @@ bridge 不内置业务逻辑。所有"记账、想法、待办、项目"之类�
 - `<workspace>/AGENTS.md` 是约定：触发词、处理步骤、产物路径、禁止事项。
 - 每个业务可以有自己的子目录和子 `AGENTS.md`（例如 `ledger/AGENTS.md`、`ideas/AGENTS.md`），
   根文件只负责"什么话去哪个域"。
+- 想直接用现成的业务规则，用 §5.8 的能力包安装，不必从零写。
 - 改完**下一条消息就生效**（每次运行都是新的 agent 进程）；如果后端续接了旧会话导致没刷新，发 `/new` 开新会话。
 - 会话（`/new`）会清空上下文，**文件不会**；需要跨会话记住的东西必须落盘，并在约定里让 agent 每次先读最新文件。
 
@@ -724,7 +725,35 @@ bridge 不内置业务逻辑。所有"记账、想法、待办、项目"之类�
 | `codex` | `AGENTS.md` | `AGENTS.md` |
 | `claude` | `CLAUDE.md`（Claude Code 不读 AGENTS.md） | `CLAUDE.md`（导入 `AGENTS.md`）+ `AGENTS.md` |
 
-### 5.8 定时任务
+### 5.8 Agent 能力包（kits）
+
+常见的业务能力不必每次从零写规则：`kits/` 里提供了一套可安装的“能力包”，每个包装的是
+`AGENTS.md`（业务规则）+ `scripts/`（确定性工具）+ `data/`（正式数据）。安装后它落在工作区的
+`kits/<id>/`，agent 从根 `AGENTS.md` 的路由区块发现它。
+
+内置包默认随 profile 创建自动安装，通常不需要这条命令；下面用于局部安装、排查和升级：
+
+```bash
+# 一次装全套：记想法、记账、记待办、收集（网页/文档/图片/语音）、定时报告
+lark-channel-bridge kit install kits/ideas kits/ledger kits/todos kits/collect kits/schedules --profile wx
+lark-channel-bridge kit list --profile wx
+lark-channel-bridge kit update kits/ideas --profile wx      # 升级代码，保留 data/
+lark-channel-bridge kit uninstall ideas --profile wx
+```
+
+- **装到哪**：profile 的默认工作区（`workspaces.default`）；也可以用 `--workspace <path>` 指定。装完不需要重启 bridge。
+- **只改工作区**：不写 profile 配置、不改执行模式；`AGENTS.md` 里由 `kit` 维护的区块之外一个字都不动。
+- **数据安全**：`kit update` 不碰 `data/`；包有数据时 `kit uninstall` 会拒绝，除非 `--purge-data`。
+- **升级会合并本地改动**：`AGENTS.md`/`README.md` 做三路合并，冲突时保留你的版本并写 `<文件>.new`；脚本改过就保留你的版本。要强制覆盖用 `kit update ... --force`。
+- **卸载不会被自动装回**：`kit uninstall` 会在 `kit-lock.json` 里留标记，之后启动不会重新安装。
+- **关闭自动安装**：设环境变量 `LARK_CHANNEL_NO_KITS=1`。
+- **和脚本插件的关系**：`plugins/capture` 是“一条消息一个 note”的采集管道；`kits/collect` 是对话式的收集归档。
+  两者同时安装没有冲突，详见 [Agent 能力包文档](docs/AGENT_KITS.zh.md)。
+- **内置包**：`ideas` 记想法、`ledger` 记账、`todos` 记待办、`collect` 收集、`schedules` 综合日报/月报。
+- **仍然靠规则**：确认门写在包的 `AGENTS.md` 里，桥接层的“草稿 + 确认闸门”原语尚未实现
+  （属于后续待办，见 [Agent 能力包文档](docs/AGENT_KITS.zh.md) §8）。误写风险靠 `inbox/` 草稿和包的写入入口收敛。
+
+### 5.9 定时任务
 
 定时任务是**每条 profile 自己的**：在哪个通道创建，就回到哪个通道执行，不跨 profile、不跨通道。
 用聊天说就行——"以后每天 9 点把昨天的账整理一下""每周日晚上 8 点回顾本周想法"——agent 会把它写成

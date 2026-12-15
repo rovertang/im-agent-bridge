@@ -27,6 +27,8 @@
 
 - **Profile 脚本模式与 capture 插件。** 独立于 Agent 运行本地消息处理程序，支持持久化任务、文字、链接和媒体收集；capture 是纯采集，不调用模型。参见[脚本模式使用手册](docs/SCRIPT_PLUGINS.zh.md)。
 
+- **Agent 能力包（kits）。** 把「记想法、记账、待办、收集、定时报告」这些成熟的 Agent 业务规则、工具和数据打成能力包，随 profile 自动装进工作区即可在聊天里使用；`kit install/update/uninstall` 只维护工作区，不碰脚本插件的执行链路。参见[Agent 能力包文档](docs/AGENT_KITS.zh.md)。
+
 ## 三条通路，互相独立
 
 | 维度 | 飞书 / Lark | 微信 iLink | 微信客服（WeCom Kefu） |
@@ -126,6 +128,7 @@ profile 的通路、agent 和运行中的 pid。
 - [README.upstream.md](./README.upstream.md) / [README.upstream.zh.md](./README.upstream.zh.md) —
   上游原版文档，原样保留，用于查阅继承来的功能。
 - [docs/UPGRADE.zh.md](./docs/UPGRADE.zh.md) — 升级流程、发布包布局（版本目录 + `current` 链接）与回滚。
+- [docs/AGENT_KITS.zh.md](./docs/AGENT_KITS.zh.md) — Agent 能力包：和脚本插件的分工、安装与升级、内置包清单、自己写一个包。
 - [飞书文档](https://larkcommunity.feishu.cn/docx/OaRIdFIRFoLM3xxTmKwcetHqn5e)
 - [docs/GIT_COMMIT_RULES.md](./docs/GIT_COMMIT_RULES.md) — 提交/推送规则与密钥扫描。
 
@@ -151,3 +154,8 @@ pnpm ci:local        # 推送前完整检查：规则 + 测试 + 类型检查 + 
 ### 脚本 Profile 与 capture 插件
 
 Profile 可切换为纯脚本模式，直接处理消息及媒体。详见 [脚本模式与插件使用手册](docs/SCRIPT_PLUGINS.zh.md)。
+
+### Agent 能力包（kits）
+
+Agent 模式下的业务能力不必每次从零写：`kits/` 提供可安装的能力包（记想法、记账、待办、收集、定时报告），
+安装到工作区后由 agent 按包内 `AGENTS.md` 调用确定性工具。详见 [Agent 能力包文档](docs/AGENT_KITS.zh.md)。

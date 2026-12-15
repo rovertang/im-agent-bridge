@@ -1,5 +1,7 @@
 # Profile 脚本模式与插件
 
+> 脚本插件处理「一条消息 → 一个结果」的确定性任务；需要多轮对话、先草稿后确认的业务能力请用 [Agent 能力包](AGENT_KITS.zh.md)（`kits/`）。两者可以同时安装，互不影响。
+
 Profile 的 `mode` 仍用于 personal/team 部署策略。采集文件的完整契约见 [CAPTURE_CONTRACT.zh.md](CAPTURE_CONTRACT.zh.md)。`handler` 决定消息执行方式。旧配置省略 handler 时使用 Agent。脚本 Profile 可以独立于 Agent 二进制、模型、账户和会话运行。
 
 ## 安装 capture

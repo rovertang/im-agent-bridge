@@ -110,6 +110,15 @@ lark-channel-bridge restart --profile wx-alt   # ...
 - capture 等插件装在 `~/.lark-channel/plugins/<id>/`，**独立于 bridge 版本**升级：
   `plugin update <dir>` + 重装 venv，再重启使用它的 profile。
 - 工作区（`workspaces.default` 指向的目录）和 `AGENTS.md` 完全在代码之外，升级不会碰。
+- **能力包（kits）**装在 `<workspace>/kits/<id>/`，代码随 bridge 一起发布。升级 bridge 不会自动改已装的能力包；
+  需要时显式升级（文档做三路合并，`data/` 不动）：
+
+  ```bash
+  lark-channel-bridge kit update kits/ideas --profile <p>   # 逐个包
+  lark-channel-bridge profile init-workspace <p>            # 只补齐缺的包和 AGENTS.md
+  ```
+
+  新建 profile 或首次启动未初始化的工作区时，bridge 会自动安装内置包。
 - `profile export` 只导出配置（可含密钥），不是代码备份；迁移机器时先装同版本代码，再导入配置。
 
 ## 6 升级检查清单
