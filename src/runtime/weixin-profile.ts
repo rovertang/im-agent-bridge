@@ -8,6 +8,7 @@ import {
 } from '../channel/weixin';
 import { profileChannelKind, type ProfileConfig } from '../config/profile-schema';
 import { log } from '../core/logger';
+import { resolveProgressDelays } from '../core/run-progress';
 import {
   checkRuntimeAgentAvailability,
   createRuntimeAgent,
@@ -135,7 +136,12 @@ export async function startWeixinProfile(
     });
     pendingRunner = deps.createRunner
       ? deps.createRunner({ runtime, account, port: transport.port })
-      : createWeixinRunner({ runtime, account, port: transport.port });
+      : createWeixinRunner({
+          runtime,
+          account,
+          port: transport.port,
+          progressDelaysMs: resolveProgressDelays(profileConfig.weixin?.progress),
+        });
     // `done` resolves (it never rejects) when the poll loop exits; a fatal
     // token expiry is carried on `error` rather than as a rejection. Real
     // transports expose both, test fakes may not, hence the optional chaining.

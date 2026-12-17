@@ -1,4 +1,5 @@
 import { normalizeHandler, type ProfileHandler } from '../plugins/protocol';
+import { DEFAULT_PROGRESS_DELAYS_MS, normalizeProgressDelays } from '../core/run-progress';
 import type {
   AppCredentials,
   AppPreferences,
@@ -143,6 +144,17 @@ export interface WeixinProfileAccountConfig {
   baseUrl?: string;
 }
 
+/** "Still running" progress messages for the WeChat iLink channel. */
+export interface WeixinProgressConfig {
+  /** Emit progress lines; defaults to true once the block is present. */
+  enabled: boolean;
+  /**
+   * Thresholds in ms (ascending, at most two are used). An empty list falls
+   * back to the defaults [60s, 180s]; `enabled: false` silences progress.
+   */
+  delaysMs: number[];
+}
+
 /** Weixin-channel-specific profile settings. Present only when kind = weixin. */
 export interface WeixinProfileConfig {
   /** Accounts logged in for this profile. Empty until `weixin login` runs. */
@@ -158,6 +170,11 @@ export interface WeixinProfileConfig {
    * deliberately fail-closed, because this bot can execute code on the host.
    */
   allowedUsers?: string[];
+  /**
+   * "Still running" progress messages. Absent = on at 60s/180s; a line only
+   * fires when the run produced a new tool call since the previous one.
+   */
+  progress?: WeixinProgressConfig;
 }
 
 /**
@@ -526,6 +543,7 @@ function normalizeWeixin(input: unknown): WeixinProfileConfig {
     accounts?: unknown;
     ownerId?: unknown;
     allowedUsers?: unknown;
+    progress?: unknown;
   };
   const accounts: WeixinProfileAccountConfig[] = [];
   if (Array.isArray(raw.accounts)) {
@@ -556,6 +574,21 @@ function normalizeWeixin(input: unknown): WeixinProfileConfig {
           ),
         }
       : {}),
+    ...(raw.progress !== undefined && raw.progress !== null
+      ? { progress: normalizeWeixinProgress(raw.progress) }
+      : {}),
+  };
+}
+
+function normalizeWeixinProgress(input: unknown): WeixinProgressConfig {
+  if (typeof input !== 'object' || Array.isArray(input)) {
+    throw new Error('weixin.progress must be an object');
+  }
+  const raw = input as { enabled?: unknown; delaysMs?: unknown };
+  const delaysMs = normalizeProgressDelays(raw.delaysMs, 'weixin.progress.delaysMs');
+  return {
+    enabled: raw.enabled !== false,
+    delaysMs: delaysMs ?? [...DEFAULT_PROGRESS_DELAYS_MS],
   };
 }
 

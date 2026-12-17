@@ -604,6 +604,32 @@ describe('profile schema', () => {
     expect(profileChannelKind(weixin)).toBe('weixin');
   });
 
+  it('normalises weixin progress settings and leaves the block absent by default', () => {
+    const base = { schemaVersion: 2, agentKind: 'claude', channel: { kind: 'weixin' } } as const;
+
+    const defaults = normalizeProfileConfig({ ...base, weixin: { accounts: [] } });
+    expect(defaults.weixin?.progress).toBeUndefined();
+
+    const configured = normalizeProfileConfig({
+      ...base,
+      weixin: { accounts: [], progress: { delaysMs: [300_000, 90_000] } },
+    });
+    expect(configured.weixin?.progress).toEqual({
+      enabled: true,
+      delaysMs: [90_000, 300_000],
+    });
+
+    const off = normalizeProfileConfig({
+      ...base,
+      weixin: { accounts: [], progress: { enabled: false } },
+    });
+    expect(off.weixin?.progress).toEqual({ enabled: false, delaysMs: [60_000, 180_000] });
+
+    expect(() =>
+      normalizeProfileConfig({ ...base, weixin: { accounts: [], progress: 'on' } }),
+    ).toThrow(/weixin\.progress must be an object/);
+  });
+
   it('normalises a wecom-kf profile without Feishu accounts', () => {
     const kf = normalizeProfileConfig({
       schemaVersion: 2,

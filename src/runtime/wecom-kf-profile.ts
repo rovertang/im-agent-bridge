@@ -20,6 +20,7 @@ import { createWecomKfChannelPort, type WecomKfChannelPort } from '../channel/we
 import { startWecomKfTransport, type WecomKfTransport } from '../channel/wecom-kf/transport';
 import type { ProfileConfig } from '../config/profile-schema';
 import { log } from '../core/logger';
+import { DEFAULT_PROGRESS_DELAYS_MS } from '../core/run-progress';
 import {
   checkRuntimeAgentAvailability,
   createRuntimeAgent,
@@ -186,7 +187,7 @@ export async function startWecomKfProfile(
           account,
           port,
           accessFor: (externalUserId) => access.decide(externalUserId),
-          progressDelaysMs: config.showProgress ? [8_000, 20_000] : [],
+          progressDelaysMs: config.showProgress ? DEFAULT_PROGRESS_DELAYS_MS : [],
           ...(config.welcomeText !== undefined ? { welcomeText: config.welcomeText } : {}),
         });
     runner = pendingRunner;

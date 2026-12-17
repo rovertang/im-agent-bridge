@@ -145,6 +145,8 @@ interface AgentScript {
   events: AgentEvent[];
   /** Awaited before the first event; lets a test keep one run in flight. */
   gate?: Gate;
+  /** Awaited after the last event; keeps the run open without new tools. */
+  hold?: Gate;
 }
 
 class ScriptedAgent implements AgentAdapter {
@@ -175,6 +177,7 @@ class ScriptedAgent implements AgentAdapter {
         if (stopped) return;
         yield event;
       }
+      if (script.hold) await script.hold.promise;
     })();
     return {
       runId: opts.runId,
@@ -183,6 +186,7 @@ class ScriptedAgent implements AgentAdapter {
         stopped = true;
         this.stops.push(index);
         script.gate?.resolve();
+        script.hold?.resolve();
       },
       waitForExit: async (): Promise<boolean> => true,
     };
@@ -1032,28 +1036,55 @@ describe('weixin runner quote context', () => {
 });
 
 describe('weixin runner progress messages', () => {
-  it('sends at most two progress lines while keeping typing alive', async () => {
-    const gate = deferred();
+  it('sends one progress line per new tool burst and stays quiet when nothing changed', async () => {
+    const hold = deferred();
     const { runner, port } = await makeHarness({
-      scripts: [{ gate, events: [{ type: 'final_text', content: 'done later' }, doneEvent] }],
-      progressDelaysMs: [10, 25],
+      scripts: [
+        {
+          events: [
+            { type: 'tool_use', id: 't1', name: 'Bash', input: {} },
+            { type: 'final_text', content: 'done later' },
+          ],
+          hold,
+        },
+      ],
+      progressDelaysMs: [20, 60],
     });
 
     await runner.handleInbound(inbound('owner-1', 'long task'));
-    await waitFor(() => port.sent.length >= 2, 3000);
+    await waitFor(() => port.sent.length >= 1, 3000);
 
-    expect(port.sent).toHaveLength(2);
     expect(port.textAt(0)).toContain('⏳ 仍在执行');
-    expect(port.textAt(1)).toContain('⏳ 仍在执行');
+    // The tool counter was dropped on purpose: it read as "nothing happened".
+    expect(port.textAt(0)).not.toContain('工具');
     expect(port.typingStops).toHaveLength(0);
 
-    await new Promise((resolve) => setTimeout(resolve, 40));
-    expect(port.sent).toHaveLength(2);
+    // Second threshold: no new tool call since the first line, so silence.
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(port.sent).toHaveLength(1);
+    expect(port.typingStops).toHaveLength(0);
 
-    gate.resolve();
+    hold.resolve();
     await runner.whenIdle();
     expect(port.typingStops).toEqual(['owner-1']);
-    expect(port.textAt(2)).toContain('done later');
+    expect(port.textAt(1)).toContain('done later');
+  });
+
+  it('sends nothing when the run only waits on the model', async () => {
+    const hold = deferred();
+    const { runner, port } = await makeHarness({
+      scripts: [{ events: [{ type: 'final_text', content: 'done later' }], hold }],
+      progressDelaysMs: [20, 60],
+    });
+
+    await runner.handleInbound(inbound('owner-1', 'slow answer'));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(port.sent).toHaveLength(0);
+
+    hold.resolve();
+    await runner.whenIdle();
+    expect(port.sent).toHaveLength(1);
+    expect(port.textAt(0)).toContain('done later');
   });
 });
 

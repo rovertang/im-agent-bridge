@@ -28,6 +28,12 @@ import {
   type WeixinInboundMessage,
 } from '../channel/weixin';
 import { log } from '../core/logger';
+import {
+  DEFAULT_PROGRESS_DELAYS_MS,
+  formatStillRunning,
+  MAX_PROGRESS_MESSAGES,
+  RunProgressGate,
+} from '../core/run-progress';
 import type { AccessDecision } from '../policy/access';
 import type { RunPolicyAllow } from '../policy/run-policy';
 import { writeFileAtomic } from '../platform/atomic-write';
@@ -63,7 +69,7 @@ export interface WeixinRunnerDeps {
   loadAttachments?: WeixinAttachmentLoader;
   /** Injectable clock (tests pass a deterministic one). */
   now?: () => number;
-  /** Test seam: progress-message thresholds (ms). Defaults to [8s, 20s]. */
+  /** Test seam: progress-message thresholds (ms). Defaults to [60s, 180s]. */
   progressDelaysMs?: readonly number[];
   /** User↔bot rounds allowed per conversation before new DSH runs are blocked. */
   maxSessionTurns?: number;
@@ -161,9 +167,6 @@ export const WEIXIN_MAX_SESSION_TURNS = 50;
 
 /** Hard cap on outbound messages one run may emit (progress + final + errors). */
 export const WEIXIN_MAX_RUN_OUTBOUND_MESSAGES = 5;
-
-/** Progress messages fire after these run durations (never more than two). */
-export const WEIXIN_PROGRESS_DELAYS_MS: readonly number[] = [8_000, 20_000];
 
 /** Appended once when the conversation reaches half of the threshold. */
 export const WEIXIN_TURN_LONG_NOTICE = '（当前会话较长，如需重新开始可发送 /new）';
@@ -364,7 +367,7 @@ class WeixinRunnerImpl implements WeixinRunner {
     this.startedAt = this.now();
     this.loadAttachments = deps.loadAttachments ?? weixinAttachments;
     this.maxSessionTurns = Math.max(1, deps.maxSessionTurns ?? WEIXIN_MAX_SESSION_TURNS);
-    this.progressDelaysMs = deps.progressDelaysMs ?? WEIXIN_PROGRESS_DELAYS_MS;
+    this.progressDelaysMs = deps.progressDelaysMs ?? DEFAULT_PROGRESS_DELAYS_MS;
     this.mergeDebounceMs = Math.max(0, deps.mergeDebounceMs ?? WEIXIN_MERGE_DEBOUNCE_MS);
     this.mergeMaxWaitMs = Math.max(this.mergeDebounceMs, deps.mergeMaxWaitMs ?? WEIXIN_MERGE_MAX_WAIT_MS);
     this.quotes = new WeixinQuoteStore(deps.runtime.appPaths.profileDir, deps.account.id, {
@@ -986,7 +989,13 @@ class WeixinRunnerImpl implements WeixinRunner {
     }
   }
 
-  /** Emit at most two progress lines at the configured thresholds. */
+  /**
+   * Emit at most two progress lines at the configured thresholds.
+   *
+   * Typing already signals "working", so a line only fires when the run did
+   * something new since the previous one (`RunProgressGate`); a run that is
+   * just slow to produce text stays quiet.
+   */
   private startProgress(
     msg: WeixinInboundMessage,
     startedAt: number,
@@ -994,12 +1003,13 @@ class WeixinRunnerImpl implements WeixinRunner {
     budget: RunOutboundBudget,
   ): NodeJS.Timeout[] {
     const timers: NodeJS.Timeout[] = [];
-    for (const delay of this.progressDelaysMs.slice(0, 2)) {
+    const gate = new RunProgressGate();
+    for (const delay of this.progressDelaysMs.slice(0, MAX_PROGRESS_MESSAGES)) {
       const timer = setTimeout(() => {
         if (this.stopped) return;
+        if (!gate.allow(totalTools(toolNames))) return;
         const seconds = Math.max(1, Math.round((this.now() - startedAt) / 1000));
-        const text = `⏳ 仍在执行（已 ${seconds}s，已调用工具 ${totalTools(toolNames)} 次）`;
-        void this.sendRunText(msg, text, budget);
+        void this.sendRunText(msg, formatStillRunning(seconds), budget);
       }, delay);
       timer.unref?.();
       timers.push(timer);

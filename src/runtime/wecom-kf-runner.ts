@@ -41,6 +41,11 @@ import {
   type WecomKfInboundMessage,
 } from '../channel/wecom-kf/protocol/types';
 import { log } from '../core/logger';
+import {
+  formatStillRunning,
+  MAX_PROGRESS_MESSAGES,
+  RunProgressGate,
+} from '../core/run-progress';
 import type { AccessDecision } from '../policy/access';
 import type { RunPolicyAllow } from '../policy/run-policy';
 import { SessionStore } from '../session/store';
@@ -124,6 +129,9 @@ export const WECOM_KF_RECEIVED_ACK =
 /**
  * Progress messages are OFF by default: WeCom allows max 5 outbound messages
  * per user interaction, so even two "still running" lines would eat half of it.
+ *
+ * A profile that sets `showProgress: true` gets `DEFAULT_PROGRESS_DELAYS_MS`
+ * (60s / 180s, new-tool-calls only) from `wecom-kf-profile.ts`.
  */
 export const WECOM_KF_PROGRESS_DELAYS_MS: readonly number[] = [];
 
@@ -618,7 +626,7 @@ class WecomKfRunnerImpl implements WecomKfRunner {
       execution = result.execution;
       this.current = execution;
       this.currentPeer = peer;
-      progressTimers.push(...this.startProgress(peer, startedAt, budget));
+      progressTimers.push(...this.startProgress(peer, startedAt, toolNames, budget));
       const collected = await this.collect(execution, result.policy, sessions, scopeId, toolNames);
       // Stop the progress timers before the final reply: otherwise a timer that
       // fires while the answer is being sent appends "still running" after it.
@@ -651,18 +659,27 @@ class WecomKfRunnerImpl implements WecomKfRunner {
     }
   }
 
-  /** Emit at most two progress lines at the configured thresholds (default: none). */
+  /**
+   * Emit at most two progress lines at the configured thresholds (default:
+   * none, because WeCom caps outbound messages).
+   *
+   * Like WeChat, a line only fires when the run produced a new tool call since
+   * the previous one, so a slow answer cannot turn into a heartbeat.
+   */
   private startProgress(
     peer: string,
     startedAt: number,
+    toolNames: Map<string, number>,
     budget: RunOutboundBudget,
   ): NodeJS.Timeout[] {
     const timers: NodeJS.Timeout[] = [];
-    for (const delay of this.progressDelaysMs.slice(0, 2)) {
+    const gate = new RunProgressGate();
+    for (const delay of this.progressDelaysMs.slice(0, MAX_PROGRESS_MESSAGES)) {
       const timer = setTimeout(() => {
         if (this.stopped) return;
+        if (!gate.allow(totalTools(toolNames))) return;
         const seconds = Math.max(1, Math.round((this.now() - startedAt) / 1000));
-        void this.sendRunText(peer, `⏳ 仍在执行（已 ${seconds}s）`, budget);
+        void this.sendRunText(peer, formatStillRunning(seconds), budget);
       }, delay);
       timer.unref?.();
       timers.push(timer);

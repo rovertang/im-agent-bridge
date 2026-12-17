@@ -160,6 +160,8 @@ interface AgentScript {
   events: AgentEvent[];
   /** Awaited before the first event; lets a test keep one run in flight. */
   gate?: Gate;
+  /** Awaited after the last event; keeps the run open without new tools. */
+  hold?: Gate;
 }
 
 class ScriptedAgent implements AgentAdapter {
@@ -189,6 +191,7 @@ class ScriptedAgent implements AgentAdapter {
         if (stopped) return;
         yield event;
       }
+      if (script.hold) await script.hold.promise;
     })();
     return {
       runId: opts.runId,
@@ -197,6 +200,7 @@ class ScriptedAgent implements AgentAdapter {
         stopped = true;
         this.stops.push(index);
         script.gate?.resolve();
+        script.hold?.resolve();
       },
       waitForExit: async (): Promise<boolean> => true,
     };
@@ -1028,52 +1032,68 @@ describe('wecom-kf runner progress messages', () => {
     expect(wireMessages(port)).toBe(2);
   });
 
-  it('emits at most two progress lines when explicitly enabled', async () => {
-    const gate = deferred();
+  it('emits one progress line per new tool burst when explicitly enabled', async () => {
+    const hold = deferred();
     const { runner, port } = await makeHarness({
-      scripts: [{ gate, events: [{ type: 'final_text', content: 'done later' }, doneEvent] }],
-      progressDelaysMs: [10, 25],
+      scripts: [
+        {
+          events: [
+            { type: 'tool_use', id: 't1', name: 'Bash', input: {} },
+            { type: 'final_text', content: 'done later' },
+          ],
+          hold,
+        },
+      ],
+      progressDelaysMs: [20, 60],
     });
 
     await runner.handleInbound(inbound(OWNER, 'long task'));
-    await waitFor(() => port.sent.length >= 3, 3000);
+    await waitFor(() => port.sent.length >= 2, 3000);
 
-    expect(port.sent).toHaveLength(3);
+    expect(port.sent).toHaveLength(2);
     expect(port.textAt(1)).toContain('⏳ 仍在执行');
-    expect(port.textAt(2)).toContain('⏳ 仍在执行');
 
-    await new Promise((resolve) => setTimeout(resolve, 40));
-    expect(port.sent).toHaveLength(3);
+    // Second threshold: no new tool call, so the channel stays quiet.
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(port.sent).toHaveLength(2);
 
-    gate.resolve();
+    hold.resolve();
     await runner.whenIdle();
-    expect(port.sent).toHaveLength(4);
-    expect(port.textAt(3)).toContain('done later');
-    // Acknowledgement + two progress chunks + one final chunk fill the run cap.
-    expect(wireMessages(port)).toBe(4);
+    expect(port.sent).toHaveLength(3);
+    expect(port.textAt(2)).toContain('done later');
+    // Acknowledgement + one progress chunk + one final chunk.
+    expect(wireMessages(port)).toBe(3);
     expect(wireMessages(port)).toBeLessThanOrEqual(WECOM_KF_MAX_RUN_OUTBOUND_MESSAGES);
   });
 
   it('counts progress and a long final answer in WIRE messages, never above four', async () => {
-    const gate = deferred();
+    const hold = deferred();
     const answer = '中'.repeat(3000); // 9000 bytes: 5 chunks before budgeting
     const { runner, port } = await makeHarness({
-      scripts: [{ gate, events: [{ type: 'final_text', content: answer }, doneEvent] }],
-      progressDelaysMs: [0, 0],
+      scripts: [
+        {
+          events: [
+            { type: 'tool_use', id: 't1', name: 'Bash', input: {} },
+            { type: 'final_text', content: answer },
+          ],
+          hold,
+        },
+      ],
+      progressDelaysMs: [20, 60],
     });
 
     await runner.handleInbound(inbound(OWNER, 'long task'));
-    await waitFor(() => port.sent.length >= 3, 3000);
+    await waitFor(() => port.sent.length >= 2, 3000);
 
-    gate.resolve();
+    hold.resolve();
     await runner.whenIdle();
 
-    // Acknowledgement + two progress chunks leave one chunk for the answer.
+    // Acknowledgement + one progress chunk leave two chunks for the answer.
     expect(wireMessages(port)).toBeLessThanOrEqual(WECOM_KF_MAX_RUN_OUTBOUND_MESSAGES);
-    expect(port.sent.length).toBeGreaterThanOrEqual(3);
+    expect(port.sent.length).toBeGreaterThanOrEqual(2);
     const finalText = port.textAt(port.sent.length - 1);
     expect(finalText).toContain(WECOM_KF_TRUNCATION_NOTE);
-    expect(splitWecomKfText(finalText).length).toBeLessThanOrEqual(1);
+    expect(splitWecomKfText(finalText).length).toBeLessThanOrEqual(2);
   });
 });
 
