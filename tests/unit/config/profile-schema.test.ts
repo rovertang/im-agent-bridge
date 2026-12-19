@@ -630,6 +630,52 @@ describe('profile schema', () => {
     ).toThrow(/weixin\.progress must be an object/);
   });
 
+  it('normalises the memo block and rejects unsafe values', () => {
+    const memo = normalizeProfileConfig({
+      schemaVersion: 2,
+      agentKind: 'dsh',
+      channel: { kind: 'weixin' },
+      weixin: { accounts: [] },
+      dsh: { binaryPath: '/usr/local/bin/dsh' },
+      memo: { dir: '/notes/memos' },
+    });
+    expect(memo.memo).toEqual({
+      enabled: true,
+      trigger: '随手记',
+      dir: '/notes/memos',
+      timezone: expect.any(String),
+      ack: true,
+    });
+
+    const off = normalizeProfileConfig({
+      schemaVersion: 2,
+      agentKind: 'dsh',
+      channel: { kind: 'weixin' },
+      weixin: { accounts: [] },
+      dsh: { binaryPath: '/usr/local/bin/dsh' },
+      memo: { enabled: false, trigger: '备忘', ack: false },
+    });
+    expect(off.memo).toMatchObject({ enabled: false, trigger: '备忘', ack: false });
+
+    expect(() => normalizeProfileConfig({
+      schemaVersion: 2,
+      agentKind: 'dsh',
+      channel: { kind: 'weixin' },
+      weixin: { accounts: [] },
+      dsh: { binaryPath: '/usr/local/bin/dsh' },
+      memo: { dir: 'memos' },
+    })).toThrow(/memo\.dir must be an absolute path/);
+
+    expect(() => normalizeProfileConfig({
+      schemaVersion: 2,
+      agentKind: 'dsh',
+      channel: { kind: 'weixin' },
+      weixin: { accounts: [] },
+      dsh: { binaryPath: '/usr/local/bin/dsh' },
+      memo: { trigger: '/记', dir: '/notes' },
+    })).toThrow(/memo\.trigger/);
+  });
+
   it('normalises a wecom-kf profile without Feishu accounts', () => {
     const kf = normalizeProfileConfig({
       schemaVersion: 2,

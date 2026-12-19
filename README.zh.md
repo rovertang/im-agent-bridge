@@ -28,6 +28,8 @@
 
 - **Profile 脚本模式与 capture 插件。** 独立于 Agent 运行本地消息处理程序，支持持久化任务、文字、链接和媒体收集；capture 是纯采集，不调用模型。参见[脚本模式使用手册](docs/SCRIPT_PLUGINS.zh.md)。
 
+- **随手记（前缀路由）。** 微信里以「随手记」开头的一句话，在进模型之前就被直接写进按天聚合的 Markdown，原文不改、不追问、只回一个 ✓。和「想法」并列：想法负责梳理，随手记负责先把话放下。参见[随手记](docs/MEMO.zh.md)。
+
 - **Agent 能力包（kits）。** 把「记想法、记账、待办、收集、定时报告」这些成熟的 Agent 业务规则、工具和数据打成能力包，随 profile 自动装进工作区即可在聊天里使用；`kit install/update/uninstall` 只维护工作区，不碰脚本插件的执行链路。参见[Agent 能力包文档](docs/AGENT_KITS.zh.md)。
 
 ## 三条通路，互相独立
@@ -130,6 +132,7 @@ profile 的通路、agent 和运行中的 pid。
   上游原版文档，原样保留，用于查阅继承来的功能。
 - [docs/UPGRADE.zh.md](./docs/UPGRADE.zh.md) — 升级流程、发布包布局（版本目录 + `current` 链接）与回滚。
 - [docs/AGENT_KITS.zh.md](./docs/AGENT_KITS.zh.md) — Agent 能力包：和脚本插件的分工、安装与升级、内置包清单、自己写一个包。
+- [docs/MEMO.zh.md](./docs/MEMO.zh.md) — 随手记：触发词、落盘格式、配置命令与边界。
 - [飞书文档](https://larkcommunity.feishu.cn/docx/OaRIdFIRFoLM3xxTmKwcetHqn5e)
 - [docs/GIT_COMMIT_RULES.md](./docs/GIT_COMMIT_RULES.md) — 提交/推送规则与密钥扫描。
 

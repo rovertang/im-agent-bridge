@@ -564,6 +564,9 @@ lark-channel-bridge profile export wx --include-secrets --yes   # 连同敏感�
 
 其他行为：
 
+- **随手记**：消息以「随手记」开头（可跟标点或「一下」）时不进 Agent，原文直接写进
+  `<memo.dir>/YYYY/MMDD.md` 的日聚合文件，只回一个 `✓ HH:MM:SS`。图片、语音、链接不参与，
+  仍走原来的采集/Agent 通路。开关与目录见 `profile memo`，细节见 [docs/MEMO.zh.md](docs/MEMO.zh.md)。
 - **引用消息**：长按引用再发送，bridge 把被引用内容以 `<quoted_message>` 注入 prompt（用户消息与 bot 回复
   都可解析）；缓存未命中退回内联文本，再没有就标注"内容不可用"。
 - **进度提示**：默认在运行开始后第 **60 秒**和第 **180 秒**各最多发一条 `⏳ 仍在执行（已 Ns）`，最多两条，

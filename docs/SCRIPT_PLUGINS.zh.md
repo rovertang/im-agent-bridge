@@ -1,6 +1,8 @@
 # Profile 脚本模式与插件
 
 > 脚本插件处理「一条消息 → 一个结果」的确定性任务；需要多轮对话、先草稿后确认的业务能力请用 [Agent 能力包](AGENT_KITS.zh.md)（`kits/`）。两者可以同时安装，互不影响。
+>
+> 只想让「随手记」开头的文字不过模型、其余消息照旧交给 Agent，见 [随手记](MEMO.zh.md)：它不切换 handler，而是在 Agent 模式里加一条前缀路由。
 
 Profile 的 `mode` 仍用于 personal/team 部署策略。采集文件的完整契约见 [CAPTURE_CONTRACT.zh.md](CAPTURE_CONTRACT.zh.md)。`handler` 决定消息执行方式。旧配置省略 handler 时使用 Agent。脚本 Profile 可以独立于 Agent 二进制、模型、账户和会话运行。
 

@@ -21,6 +21,7 @@ import {
 import { resolveAppPaths } from '../../../src/config/app-paths';
 import { ScheduleStore, schedulesFileFor } from '../../../src/schedule/store';
 import { createDefaultProfileConfig } from '../../../src/config/profile-schema';
+import { normalizeMemo } from '../../../src/memo/config';
 import type { ProfileRuntime } from '../../../src/runtime/profile-runtime';
 import type { WeixinAttachmentLoader } from '../../../src/runtime/weixin-attachments';
 import {
@@ -199,6 +200,8 @@ interface Harness {
   agent: ScriptedAgent;
   runtime: ProfileRuntime;
   appPaths: ReturnType<typeof resolveAppPaths>;
+  /** Root of the daily memo tree when the harness enabled "随手记". */
+  memoDir?: string;
 }
 
 async function makeHarness(options: {
@@ -213,6 +216,7 @@ async function makeHarness(options: {
   mergeDebounceMs?: number;
   scheduleTickMs?: number;
   loadAttachments?: WeixinAttachmentLoader;
+  memo?: { enabled?: boolean; dir?: string; trigger?: string; ack?: boolean };
 } = {}): Promise<Harness> {
   const root = await mkdtemp(join(tmpdir(), 'bridge-weixin-runner-'));
   roots.push(root);
@@ -232,6 +236,16 @@ async function makeHarness(options: {
     ...(options.agentKind === 'codex' ? { codex: { binaryPath: '/bin/echo' } } : { dsh: { binaryPath: '/bin/echo' } }),
   });
   profileConfig.workspaces.default = await realpath(workspace);
+  const memoDir = options.memo ? (options.memo.dir ?? join(root, 'memos')) : undefined;
+  if (options.memo && memoDir) {
+    profileConfig.memo = normalizeMemo({
+      enabled: options.memo.enabled ?? true,
+      dir: memoDir,
+      trigger: options.memo.trigger ?? '随手记',
+      timezone: 'Asia/Shanghai',
+      ack: options.memo.ack ?? true,
+    });
+  }
   if (options.scriptMode) profileConfig.handler = {
     kind: 'script', executable: process.execPath,
     args: options.scriptArgs ?? ['-e', 'let s="";process.stdin.on("data",c=>s+=c);process.stdin.on("end",()=>console.log(JSON.stringify({status:"ok",reply:JSON.parse(s).text})))'],
@@ -261,7 +275,7 @@ async function makeHarness(options: {
     scheduleTickMs: options.scheduleTickMs ?? 3_600_000,
   });
   runners.push(runner);
-  return { runner, port, agent, runtime, appPaths };
+  return { runner, port, agent, runtime, appPaths, ...(memoDir ? { memoDir } : {}) };
 }
 
 function inbound(peer: string, text: string, contextToken = 'ctx-1'): WeixinInboundMessage {
@@ -844,6 +858,104 @@ describe('weixin runner plain-text runs', () => {
     await runner.whenIdle();
     // The interrupted run must not append its trailing reply after /stop.
     expect(port.sent).toHaveLength(1);
+  });
+});
+
+describe('weixin runner memo route', () => {
+  const MEMO_CLOCK = Date.parse('2026-12-18T01:47:12.000Z');
+  const dayFile = (memoDir: string): string => join(memoDir, '2026', '1218.md');
+
+  it('saves a triggered message verbatim without running the agent', async () => {
+    clock = MEMO_CLOCK;
+    const { runner, port, agent, memoDir } = await makeHarness({ memo: {} });
+
+    await runner.handleInbound(inbound('owner-1', '随手记：今天想到一件事\n第二行不动'));
+
+    expect(agent.runs).toHaveLength(0);
+    expect(port.textAt(0)).toBe('✓ 09:47:12');
+    const body = await readFile(dayFile(memoDir!), 'utf8');
+    expect(body).toContain('今天想到一件事\n第二行不动');
+    expect(body).toContain('at:2026-12-18T09:47:12+08:00');
+  });
+
+  it('asks for content when only the trigger was sent', async () => {
+    const { runner, port, agent, memoDir } = await makeHarness({ memo: {} });
+
+    await runner.handleInbound(inbound('owner-1', '随手记：'));
+
+    expect(agent.runs).toHaveLength(0);
+    expect(port.textAt(0)).toContain('后面接要记的内容');
+    await expect(stat(dayFile(memoDir!))).rejects.toThrow();
+  });
+
+  it('keeps attachments on the agent path instead of silently dropping them', async () => {
+    const { runner, port, agent, memoDir } = await makeHarness({ memo: {} });
+
+    await runner.handleInbound(
+      attachmentInbound(
+        'owner-1',
+        [{ type: MessageItemType.IMAGE, image_item: {} }],
+        '随手记：看这张图',
+      ),
+    );
+
+    expect(agent.runs).toHaveLength(0);
+    expect(port.textAt(0)).toContain('只记文字');
+    await expect(stat(dayFile(memoDir!))).rejects.toThrow();
+  });
+
+  it('leaves ordinary conversation to the agent', async () => {
+    const { runner, agent } = await makeHarness({
+      memo: {},
+      scripts: [{ events: [{ type: 'final_text', content: 'ok' }, doneEvent] }],
+    });
+
+    await runner.handleInbound(inbound('owner-1', '今天天气不错'));
+    await runner.whenIdle();
+
+    expect(agent.runs).toHaveLength(1);
+  });
+
+  it('is off for a profile without a memo block', async () => {
+    const { runner, agent } = await makeHarness({
+      scripts: [{ events: [{ type: 'final_text', content: 'ok' }, doneEvent] }],
+    });
+
+    await runner.handleInbound(inbound('owner-1', '随手记：这条应该给模型'));
+    await runner.whenIdle();
+
+    expect(agent.runs).toHaveLength(1);
+  });
+
+  it('drops a re-delivered message instead of appending twice', async () => {
+    const { runner, port, memoDir } = await makeHarness({ memo: {} });
+    const message = inbound('owner-1', '随手记：只该出现一次');
+
+    await runner.handleInbound(message);
+    await runner.handleInbound(message);
+
+    expect(port.textAt(1)).toBe('✓ 已记过');
+    const body = await readFile(dayFile(memoDir!), 'utf8');
+    expect(body.match(/只该出现一次/g)).toHaveLength(1);
+  });
+
+  it('stays silent when the acknowledgement is turned off', async () => {
+    const { runner, port, memoDir } = await makeHarness({ memo: { ack: false } });
+
+    await runner.handleInbound(inbound('owner-1', '随手记：安静地落盘'));
+
+    expect(port.sent).toHaveLength(0);
+    expect(await readFile(dayFile(memoDir!), 'utf8')).toContain('安静地落盘');
+  });
+
+  it('lists the trigger in /help only when the route is on', async () => {
+    const on = await makeHarness({ memo: {} });
+    await on.runner.handleInbound(inbound('owner-1', '/help'));
+    expect(on.port.textAt(0)).toContain('「随手记」开头：只记录，不对话');
+
+    const off = await makeHarness();
+    await off.runner.handleInbound(inbound('owner-1', '/help'));
+    expect(off.port.textAt(0)).not.toContain('只记录，不对话');
   });
 });
 

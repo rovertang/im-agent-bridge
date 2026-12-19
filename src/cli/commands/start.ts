@@ -238,9 +238,10 @@ async function runWeixinClassic(runtime: ProfileRuntime, opts: StartOptions): Pr
     }
   }
   if (!handle) throw new Error('weixin transport did not start');
+  const memo = runtime.profileConfig.memo;
   const mode = runtime.profileConfig.handler?.kind === 'script'
     ? '脚本模式 + /help /status'
-    : '文字/附件对话 + /help /new /stop /status';
+    : `文字/附件对话 + /help /new /stop /status${memo?.enabled ? ` + ${memo.trigger}` : ''}`;
   console.log(`✓ profile「${runtime.profile}」微信渠道已上线（${mode}）`);
   console.log('  在微信里直接发消息或附件即可；Ctrl-C 退出。');
   const signal = await waitForShutdownSignal();

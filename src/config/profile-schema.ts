@@ -17,6 +17,7 @@ import {
   type PermissionConfig,
   type PermissionSource,
 } from './permissions';
+import { normalizeMemo, type MemoConfig } from '../memo/config';
 
 export type AgentKind = 'claude' | 'codex' | 'dsh';
 export type SandboxMode = CodexSandboxMode;
@@ -212,6 +213,11 @@ export interface ProfileConfig {
   handler?: ProfileHandler;
   schemaVersion: 2;
   agentKind: AgentKind;
+  /**
+   * Prefix-routed quick notes ("随手记"). Absent = off; see
+   * {@link MemoConfig} and `docs/MEMO.zh.md`.
+   */
+  memo?: MemoConfig;
   /** Deployment mode switch. Default 'personal'. See {@link ProfileMode}. */
   mode: ProfileMode;
   /** Absent means `lark`. See {@link ProfileChannelConfig}. */
@@ -326,6 +332,7 @@ export function normalizeProfileConfig(input: unknown): ProfileConfig {
     schemaVersion?: unknown;
     agentKind?: unknown;
     handler?: unknown;
+    memo?: unknown;
     mode?: unknown;
     channel?: unknown;
     accounts?: unknown;
@@ -355,6 +362,7 @@ export function normalizeProfileConfig(input: unknown): ProfileConfig {
     throw new Error('profile schemaVersion must be 2');
   }
   const handler = normalizeHandler(raw.handler);
+  const memo = raw.memo === undefined || raw.memo === null ? undefined : normalizeMemo(raw.memo);
   if (handler?.kind === 'script' && raw.agentKind === undefined) raw.agentKind = 'claude';
   if (raw.agentKind !== 'claude' && raw.agentKind !== 'codex' && raw.agentKind !== 'dsh') {
     throw new Error('agentKind must be claude, codex, or dsh');
@@ -389,6 +397,7 @@ export function normalizeProfileConfig(input: unknown): ProfileConfig {
     schemaVersion: 2,
     agentKind: raw.agentKind,
     ...(handler ? { handler } : {}),
+    ...(memo ? { memo } : {}),
     mode: raw.mode === 'team' ? 'team' : 'personal',
     ...(channel ? { channel } : {}),
     ...(accounts ? { accounts } : {}),

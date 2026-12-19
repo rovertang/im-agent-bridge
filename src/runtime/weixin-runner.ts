@@ -1,5 +1,6 @@
 import { displayLocalPath } from '../core/path-privacy';
 import { rm as removeTemporaryMedia } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { weixinAttachments } from '../plugins/inbound-media';
 import { ScriptDispatcher } from '../plugins/dispatcher';
 /**
@@ -37,6 +38,8 @@ import {
 import type { AccessDecision } from '../policy/access';
 import type { RunPolicyAllow } from '../policy/run-policy';
 import { writeFileAtomic } from '../platform/atomic-write';
+import { appendMemo } from '../memo/store';
+import { matchMemoTrigger } from '../memo/trigger';
 import { SessionCatalog } from '../session/catalog';
 import { SessionStore } from '../session/store';
 import { WorkspaceStore } from '../workspace/store';
@@ -143,6 +146,14 @@ const COMMAND_HELP = [
   '直接发送文字即可与 Agent 对话；不认识的 /命令 也会交给 Agent。',
 ].join('\n');
 
+function commandHelp(memoTrigger?: string): string {
+  if (!memoTrigger) return COMMAND_HELP;
+  return COMMAND_HELP.replace(
+    '直接发送文字即可与 Agent 对话',
+    `以「${memoTrigger}」开头：只记录，不对话\n直接发送文字即可与 Agent 对话`,
+  );
+}
+
 /**
  * Consecutive DMs from one peer inside this window are merged into one run.
  * Matches the Feishu intake debounce (600 ms) so a multi-paragraph thought
@@ -154,6 +165,11 @@ export const WEIXIN_MERGE_DEBOUNCE_MS = 600;
 export const WEIXIN_MERGE_MAX_WAIT_MS = 2_000;
 
 const TEXT_ONLY_HINT = '目前只能处理文字、图片、语音、视频和文件消息。';
+
+const MEMO_SAVE_FAILED = '没存上，稍后再试一次。';
+const memoEmptyHint = (trigger: string): string => `${trigger}：后面接要记的内容。`;
+const memoAttachmentHint = (trigger: string): string =>
+  `${trigger}只记文字；图片、语音、链接直接发过来就行。`;
 
 /**
  * Soft-guidance threshold, in user↔bot rounds, for suggesting `/new`.
@@ -456,6 +472,7 @@ class WeixinRunnerImpl implements WeixinRunner {
       await this.send(msg.peer, TEXT_ONLY_HINT, msg.contextToken);
       return;
     }
+    if (await this.handleMemoIfTriggered(msg, text, attachmentsPresent)) return;
     if (text.startsWith('/')) {
       const handled = await this.handleCommand(msg, text);
       if (handled) return;
@@ -690,6 +707,61 @@ class WeixinRunnerImpl implements WeixinRunner {
   // ── commands ─────────────────────────────────────────────────────────────
 
   /**
+   * Prefix-routed quick notes ("随手记").
+   *
+   * Matched before the merge window and before the agent, so a note costs no
+   * model turn, cannot be paraphrased on the way to disk, and still lands when
+   * the agent is slow or unavailable. Returns true when the message was
+   * consumed here.
+   */
+  private async handleMemoIfTriggered(
+    msg: WeixinInboundMessage,
+    text: string,
+    attachmentsPresent: boolean,
+  ): Promise<boolean> {
+    const memo = this.runtime.profileConfig.memo;
+    if (!memo?.enabled) return false;
+    const hit = matchMemoTrigger(text, memo.trigger);
+    if (!hit) return false;
+
+    if (attachmentsPresent) {
+      await this.send(msg.peer, memoAttachmentHint(memo.trigger), msg.contextToken);
+      return true;
+    }
+    const body = hit.rest.trim();
+    if (body === '') {
+      await this.send(msg.peer, memoEmptyHint(memo.trigger), msg.contextToken);
+      return true;
+    }
+
+    // Anything still inside the debounce window belongs to the conversation
+    // and must reach the agent in arrival order.
+    this.flushPendingMergeBefore(msg.peer);
+    const messageId = msg.message.message_id?.trim() || randomUUID();
+    try {
+      const result = await appendMemo({
+        dir: memo.dir,
+        text: body,
+        key: `${this.runtime.profile}:weixin:${messageId}`,
+        now: new Date(this.now()),
+        timezone: memo.timezone,
+      });
+      log.info('weixin', 'memo-saved', { created: result.created, bytes: Buffer.byteLength(body) });
+      if (memo.ack) {
+        await this.send(
+          msg.peer,
+          result.created ? `✓ ${result.time}` : '✓ 已记过',
+          msg.contextToken,
+        );
+      }
+    } catch (err) {
+      log.fail('weixin', err, { step: 'memo-save', profile: this.runtime.profile });
+      await this.send(msg.peer, MEMO_SAVE_FAILED, msg.contextToken);
+    }
+    return true;
+  }
+
+  /**
    * Run one inline command. Returns false for anything this runner does not
    * own, so the caller can hand it to the agent (same behaviour as Feishu).
    */
@@ -697,7 +769,13 @@ class WeixinRunnerImpl implements WeixinRunner {
     const command = (text.trim().split(/\s+/, 1)[0] ?? '').toLowerCase();
     switch (command) {
       case '/help':
-        await this.send(msg.peer, COMMAND_HELP, msg.contextToken);
+        await this.send(
+          msg.peer,
+          commandHelp(this.runtime.profileConfig.memo?.enabled
+            ? this.runtime.profileConfig.memo.trigger
+            : undefined),
+          msg.contextToken,
+        );
         return true;
       case '/new':
       case '/reset':
