@@ -18,6 +18,7 @@ import {
   type PermissionSource,
 } from './permissions';
 import { normalizeMemo, type MemoConfig } from '../memo/config';
+import { normalizePersona, type PersonaConfig } from '../persona/config';
 
 export type AgentKind = 'claude' | 'codex' | 'dsh';
 export type SandboxMode = CodexSandboxMode;
@@ -218,6 +219,11 @@ export interface ProfileConfig {
    * {@link MemoConfig} and `docs/MEMO.zh.md`.
    */
   memo?: MemoConfig;
+  /**
+   * Profile-level persona & memory ("人设与记忆": SOUL.md / USER.md / MEMORY.md).
+   * Absent = off; see {@link PersonaConfig} and `docs/PERSONA.zh.md`.
+   */
+  persona?: PersonaConfig;
   /** Deployment mode switch. Default 'personal'. See {@link ProfileMode}. */
   mode: ProfileMode;
   /** Absent means `lark`. See {@link ProfileChannelConfig}. */
@@ -333,6 +339,7 @@ export function normalizeProfileConfig(input: unknown): ProfileConfig {
     agentKind?: unknown;
     handler?: unknown;
     memo?: unknown;
+    persona?: unknown;
     mode?: unknown;
     channel?: unknown;
     accounts?: unknown;
@@ -363,6 +370,8 @@ export function normalizeProfileConfig(input: unknown): ProfileConfig {
   }
   const handler = normalizeHandler(raw.handler);
   const memo = raw.memo === undefined || raw.memo === null ? undefined : normalizeMemo(raw.memo);
+  const persona =
+    raw.persona === undefined || raw.persona === null ? undefined : normalizePersona(raw.persona);
   if (handler?.kind === 'script' && raw.agentKind === undefined) raw.agentKind = 'claude';
   if (raw.agentKind !== 'claude' && raw.agentKind !== 'codex' && raw.agentKind !== 'dsh') {
     throw new Error('agentKind must be claude, codex, or dsh');
@@ -398,6 +407,7 @@ export function normalizeProfileConfig(input: unknown): ProfileConfig {
     agentKind: raw.agentKind,
     ...(handler ? { handler } : {}),
     ...(memo ? { memo } : {}),
+    ...(persona ? { persona } : {}),
     mode: raw.mode === 'team' ? 'team' : 'personal',
     ...(channel ? { channel } : {}),
     ...(accounts ? { accounts } : {}),
