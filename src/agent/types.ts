@@ -39,6 +39,11 @@ export interface AgentRunOptions {
   sandbox?: CodexSandboxMode;
   permissionMode?: ClaudePermissionMode;
   /**
+   * Additional system-level prompt appended after the channel bridge prompt
+   * (e.g. `SOUL.md` and persona operating rules when persona is enabled).
+   */
+  extraSystemPrompt?: string;
+  /**
    * Extra environment variables for the agent process. The bridge injects
    * per-run context here (`LARK_CHANNEL_PROFILE`, `LARK_CHANNEL_SCOPE`, the
    * CLI path) so tools the agent runs inside a session can address the right

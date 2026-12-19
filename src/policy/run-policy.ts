@@ -19,6 +19,7 @@ import {
 export interface ScopeContext {
   source: 'im' | 'card' | 'comment' | 'meeting';
   chatId?: string;
+  chatType?: 'p2p' | 'group';
   threadId?: string;
   actorId: string;
   commentScopeId?: string;

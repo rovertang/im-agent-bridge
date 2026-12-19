@@ -63,6 +63,8 @@ import { ActiveRuns, type RunHandle } from './active-runs';
 import { ChatModeCache, type ChatMode } from './chat-mode-cache';
 import { handleCommentMention } from './comments';
 import { recordRunSessionEvent, startRunFlow } from './run-flow';
+import { PersonaInjectionTracker } from '../persona/inject';
+import { runPersonaCompactionIfNeeded } from '../persona/compact';
 import { commandSessionCatalogIdentity } from './session-catalog-identity';
 import { startKeepalive } from './keepalive';
 import { PendingQueue } from './pending-queue';
@@ -335,6 +337,7 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
   const agent = deps.agent;
   if (!agent) throw new Error('Agent required for agent profile');
   const executor = new RunExecutor({ agent, pool, activeRuns });
+  const personaTracker = new PersonaInjectionTracker();
 
   // Pending → run handoff: while a run is active on a chat, block its pending
   // queue so messages keep accumulating without flushing. When the run ends,
@@ -382,6 +385,7 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
           callbackAuth,
           activePolicyFingerprints,
           lastRunModelByScope,
+          personaTracker,
           scope,
           mode,
         });
@@ -871,6 +875,7 @@ interface RunBatchDeps {
   callbackAuth?: CallbackAuth;
   activePolicyFingerprints: Map<string, string>;
   lastRunModelByScope: Map<string, string>;
+  personaTracker: PersonaInjectionTracker;
   scope: string;
   mode: ChatMode;
 }
@@ -890,6 +895,7 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
     callbackAuth,
     activePolicyFingerprints,
     lastRunModelByScope,
+    personaTracker,
     scope,
     mode,
   } = deps;
@@ -1024,6 +1030,7 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
   const scopeContext: ScopeContext = {
     source: 'im',
     chatId,
+    chatType: firstMsg.chatType === 'p2p' ? 'p2p' : 'group',
     actorId: firstMsg.senderId,
     ...(threadId ? { threadId } : {}),
   };
@@ -1042,6 +1049,7 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
     executor,
     now: Date.now(),
     stopGraceMs: getAgentStopGraceMs(controls.cfg),
+    personaTracker,
     observability: {
       profile: controls.profile,
       agent: capability.agentId,
@@ -1354,6 +1362,30 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
   } finally {
     activePolicyFingerprints.delete(scope);
     scheduleWorkingReactionCleanup(port, lastMsg.messageId, reactionPromise);
+  }
+
+  if (
+    controls.profileConfig.persona?.enabled &&
+    firstMsg.chatType === 'p2p' &&
+    !handle.interrupted
+  ) {
+    try {
+      const compactRes = await runPersonaCompactionIfNeeded({
+        workspace: cwd,
+        scopeId: scope,
+        scope: scopeContext,
+        access: accessDecision,
+        capability,
+        profileConfig: controls.profileConfig,
+        executor,
+        profileName: controls.profile,
+      });
+      if (compactRes.changed && compactRes.summary) {
+        await port.send(chatId, { kind: 'markdown', markdown: compactRes.summary }, sendOpts);
+      }
+    } catch (err) {
+      log.fail('persona', err, { step: 'compact', profile: controls.profile });
+    }
   }
 }
 

@@ -21,6 +21,8 @@ import type { AgentAdapter } from '../agent/types';
 import { ActiveRuns } from '../bot/active-runs';
 import { ProcessPool } from '../bot/process-pool';
 import { recordRunSessionEvent, startRunFlow } from '../bot/run-flow';
+import { PersonaInjectionTracker } from '../persona/inject';
+import { runPersonaCompactionIfNeeded } from '../persona/compact';
 import {
   MessageItemType,
   WeixinQuoteStore,
@@ -375,6 +377,7 @@ class WeixinRunnerImpl implements WeixinRunner {
   private turnsReady: Promise<void> | undefined;
   /** Peers that already received the one-shot "long conversation" hint. */
   private readonly longTurnNoticeSent = new Set<string>();
+  private readonly personaTracker = new PersonaInjectionTracker();
 
   constructor(deps: WeixinRunnerDeps) {
     this.runtime = deps.runtime;
@@ -809,6 +812,7 @@ class WeixinRunnerImpl implements WeixinRunner {
     await this.ensureTurns();
     this.turns.reset(msg.peer);
     this.longTurnNoticeSent.delete(msg.peer);
+    this.personaTracker.clear(scopeId);
     await this.send(
       msg.peer,
       '已开始新会话，下一条消息会新建 Agent 会话（会话轮次计数已重置）。',
@@ -921,6 +925,37 @@ class WeixinRunnerImpl implements WeixinRunner {
     this.tail = next.catch(() => undefined);
   }
 
+  private enqueuePersonaCompaction(
+    msg: WeixinInboundMessage,
+    workspace: string,
+    scopeId: string,
+    access: AccessDecision,
+  ): void {
+    const task = async (): Promise<void> => {
+      if (this.stopped) return;
+      const res = await runPersonaCompactionIfNeeded({
+        workspace,
+        scopeId,
+        scope: { source: 'im', chatId: msg.peer, chatType: 'p2p', actorId: msg.peer },
+        access,
+        capability: this.capability,
+        profileConfig: this.runtime.profileConfig,
+        executor: this.executor,
+        profileName: this.runtime.profile,
+        env: scheduleRunEnv({ profile: this.runtime.profile, scope: scopeId }),
+        now: this.now,
+      });
+      if (res.changed && res.summary && !this.stopped) {
+        await this.send(msg.peer, res.summary, msg.contextToken);
+      }
+    };
+    const next = this.tail.then(task, task);
+    next.catch((err: unknown) => {
+      log.fail('weixin', err, { step: 'persona-compact', profile: this.runtime.profile });
+    });
+    this.tail = next.catch(() => undefined);
+  }
+
   private async runPrompt(
     msg: WeixinInboundMessage,
     prompt: string,
@@ -944,7 +979,7 @@ class WeixinRunnerImpl implements WeixinRunner {
           : prompt;
       const result = await startRunFlow({
         scopeId,
-        scope: { source: 'im', chatId: msg.peer, actorId: msg.peer },
+        scope: { source: 'im', chatId: msg.peer, chatType: 'p2p', actorId: msg.peer },
         prompt: agentPrompt,
         attachments: toPolicyAttachments(promptAttachments),
         access,
@@ -955,6 +990,7 @@ class WeixinRunnerImpl implements WeixinRunner {
         workspaces,
         executor: this.executor,
         now: this.now(),
+        personaTracker: this.personaTracker,
         env: scheduleRunEnv({ profile: this.runtime.profile, scope: scopeId }),
         observability: {
           profile: this.runtime.profile,
@@ -1010,6 +1046,9 @@ class WeixinRunnerImpl implements WeixinRunner {
         this.decorateTurnNotice(msg.peer, `${body}${footer}`, turn),
         budget,
       );
+      if (this.runtime.profileConfig.persona?.enabled && !this.stopped) {
+        this.enqueuePersonaCompaction(msg, result.cwdRealpath, scopeId, access);
+      }
     } catch (err) {
       log.fail('weixin', err, { step: 'run', profile: this.runtime.profile });
       await this.sendRunText(msg, `⚠️ 运行失败：${errorMessage(err)}`, budget);

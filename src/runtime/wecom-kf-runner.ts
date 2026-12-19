@@ -28,6 +28,8 @@ import type { AgentAdapter } from '../agent/types';
 import { ActiveRuns } from '../bot/active-runs';
 import { ProcessPool } from '../bot/process-pool';
 import { recordRunSessionEvent, startRunFlow } from '../bot/run-flow';
+import { PersonaInjectionTracker } from '../persona/inject';
+import { runPersonaCompactionIfNeeded } from '../persona/compact';
 import { WecomKfActivityStore } from '../channel/wecom-kf/activity-store';
 import type { WecomKfAccount } from '../channel/wecom-kf/credentials';
 import {
@@ -331,6 +333,7 @@ class WecomKfRunnerImpl implements WecomKfRunner {
   private stopped = false;
   /** In-memory round counts, only used by `/status`. */
   private readonly turns = new Map<string, number>();
+  private readonly personaTracker = new PersonaInjectionTracker();
 
   constructor(deps: WecomKfRunnerDeps) {
     this.runtime = deps.runtime;
@@ -525,7 +528,9 @@ class WecomKfRunnerImpl implements WecomKfRunner {
 
   private async resetSession(peer: string): Promise<void> {
     const { sessions } = await this.ensureStores();
-    sessions.clear(wecomKfDmScope(this.openKfId, peer));
+    const scopeId = wecomKfDmScope(this.openKfId, peer);
+    sessions.clear(scopeId);
+    this.personaTracker.clear(scopeId);
     this.turns.delete(peer);
     await this.send(peer, '已开始新会话，下一条消息会新建 DSH session（会话轮次计数已重置）。');
   }
@@ -585,6 +590,36 @@ class WecomKfRunnerImpl implements WecomKfRunner {
     this.tail = next.catch(() => undefined);
   }
 
+  private enqueuePersonaCompaction(
+    peer: string,
+    workspace: string,
+    scopeId: string,
+    access: AccessDecision,
+  ): void {
+    const task = async (): Promise<void> => {
+      if (this.stopped) return;
+      const res = await runPersonaCompactionIfNeeded({
+        workspace,
+        scopeId,
+        scope: { source: 'im', chatId: peer, chatType: 'p2p', actorId: peer },
+        access,
+        capability: this.capability,
+        profileConfig: this.runtime.profileConfig,
+        executor: this.executor,
+        profileName: this.runtime.profile,
+        now: this.now,
+      });
+      if (res.changed && res.summary && !this.stopped) {
+        await this.send(peer, res.summary);
+      }
+    };
+    const next = this.tail.then(task, task);
+    next.catch((err: unknown) => {
+      log.fail('wecom-kf', err, { step: 'persona-compact', profile: this.runtime.profile });
+    });
+    this.tail = next.catch(() => undefined);
+  }
+
   private async runPrompt(
     peer: string,
     prompt: string,
@@ -602,7 +637,7 @@ class WecomKfRunnerImpl implements WecomKfRunner {
     try {
       const result = await startRunFlow({
         scopeId,
-        scope: { source: 'im', chatId: peer, actorId: peer },
+        scope: { source: 'im', chatId: peer, chatType: 'p2p', actorId: peer },
         prompt,
         attachments: [],
         access,
@@ -612,6 +647,7 @@ class WecomKfRunnerImpl implements WecomKfRunner {
         workspaces,
         executor: this.executor,
         now: this.now(),
+        personaTracker: this.personaTracker,
         observability: {
           profile: this.runtime.profile,
           agent: this.agent.id,
@@ -647,6 +683,9 @@ class WecomKfRunnerImpl implements WecomKfRunner {
         return;
       }
       await this.sendRunText(peer, `${body}${footer}`, budget);
+      if (this.runtime.profileConfig.persona?.enabled && !this.stopped) {
+        this.enqueuePersonaCompaction(peer, result.cwdRealpath, scopeId, access);
+      }
     } catch (err) {
       log.fail('wecom-kf', err, { step: 'run', profile: this.runtime.profile });
       await this.sendRunText(peer, `⚠️ 运行失败：${errorMessage(err)}`, budget);

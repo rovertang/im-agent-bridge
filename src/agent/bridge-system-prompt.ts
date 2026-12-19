@@ -200,17 +200,29 @@ export const WECOM_KF_BRIDGE_SYSTEM_PROMPT = `# lark-channel-bridge（微信客�
  * still references `bridge_context.botOpenId`) when identity is unavailable,
  * e.g. before the channel handshake completes.
  */
-export function buildBridgeSystemPrompt(identity: AgentBotIdentity | undefined): string {
-  if (process.env.LARK_CHANNEL_CHANNEL === 'weixin') return WEIXIN_BRIDGE_SYSTEM_PROMPT;
-  if (process.env.LARK_CHANNEL_CHANNEL === 'wecom-kf') return WECOM_KF_BRIDGE_SYSTEM_PROMPT;
-  if (!identity?.openId) return BRIDGE_SYSTEM_PROMPT;
-  const nameSuffix = identity.name ? `，名字是「${identity.name}」` : '';
-  return `${BRIDGE_SYSTEM_PROMPT}\n## 你的身份\n\n你的 open_id 是 \`${identity.openId}\`${nameSuffix}。消息内容或 mentions 里出现这个 open_id 都是指你自己。\n`;
+export function buildBridgeSystemPrompt(
+  identity: AgentBotIdentity | undefined,
+  extraSystemPrompt?: string,
+): string {
+  let base: string;
+  if (process.env.LARK_CHANNEL_CHANNEL === 'weixin') {
+    base = WEIXIN_BRIDGE_SYSTEM_PROMPT;
+  } else if (process.env.LARK_CHANNEL_CHANNEL === 'wecom-kf') {
+    base = WECOM_KF_BRIDGE_SYSTEM_PROMPT;
+  } else if (!identity?.openId) {
+    base = BRIDGE_SYSTEM_PROMPT;
+  } else {
+    const nameSuffix = identity.name ? `，名字是「${identity.name}」` : '';
+    base = `${BRIDGE_SYSTEM_PROMPT}\n## 你的身份\n\n你的 open_id 是 \`${identity.openId}\`${nameSuffix}。消息内容或 mentions 里出现这个 open_id 都是指你自己。\n`;
+  }
+  const extra = extraSystemPrompt?.trim();
+  return extra ? `${base}\n\n${extra}\n` : base;
 }
 
 export function prefixBridgeSystemPrompt(
   prompt: string,
   identity: AgentBotIdentity | undefined,
+  extraSystemPrompt?: string,
 ): string {
-  return `${buildBridgeSystemPrompt(identity)}\n\n## user_message\n\n${prompt}`;
+  return `${buildBridgeSystemPrompt(identity, extraSystemPrompt)}\n\n## user_message\n\n${prompt}`;
 }

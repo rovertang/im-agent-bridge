@@ -23,6 +23,7 @@ export interface SubmitRunInput {
   model?: string;
   images?: readonly string[];
   stopGraceMs?: number;
+  extraSystemPrompt?: string;
   env?: NodeJS.ProcessEnv;
   nowait?: boolean;
   observability?: {
@@ -105,6 +106,7 @@ export class RunExecutor {
       sandbox: input.policy.sandbox,
       permissionMode: input.policy.permissionMode,
       stopGraceMs: input.stopGraceMs,
+      extraSystemPrompt: input.extraSystemPrompt,
       env: input.env,
     };
     let run: AgentRun;

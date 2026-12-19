@@ -17,6 +17,12 @@ import {
 } from '../policy/workspace';
 import type { RunExecution, RunExecutor } from '../runtime/run-executor';
 import { RunRejected, type RunRejectedCode } from '../runtime/errors';
+import {
+  buildPersonaInjection,
+  isPrivatePersonaContext,
+  type PersonaInjectionTracker,
+} from '../persona/inject';
+import { bridgeCliPath } from '../schedule/context';
 import type { SessionCatalog } from '../session/catalog';
 import type { SessionStore } from '../session/store';
 import type { WorkspaceStore } from '../workspace/store';
@@ -35,6 +41,7 @@ export interface StartRunFlowInput {
   executor: RunExecutor;
   now: number;
   stopGraceMs?: number;
+  personaTracker?: PersonaInjectionTracker;
   env?: NodeJS.ProcessEnv;
   observability?: {
     profile: string;
@@ -138,11 +145,38 @@ export async function startRunFlow(input: StartRunFlowInput): Promise<StartRunFl
     }
   }
 
+  let extraSystemPrompt: string | undefined;
+  let effectivePolicy = policy;
+  if (input.profileConfig.persona?.enabled) {
+    const isPrivate = isPrivatePersonaContext(input.profileConfig, input.scope);
+    const injection = await buildPersonaInjection({
+      workspace: workspace.cwdRealpath,
+      config: input.profileConfig.persona,
+      isPrivate,
+      scopeId: input.scopeId,
+      isFreshSession: !resumeFrom,
+      tracker: input.personaTracker,
+    });
+    extraSystemPrompt = injection.extraSystemPrompt;
+    if (injection.contextPrefix) {
+      effectivePolicy = {
+        ...policy,
+        prompt: `${injection.contextPrefix}\n\n${policy.prompt}`,
+      };
+    }
+  }
+
+  const cliPath = bridgeCliPath();
+  const baseCliEnv: NodeJS.ProcessEnv = {
+    LARK_CHANNEL_NODE: process.execPath,
+    ...(cliPath ? { LARK_CHANNEL_CLI: cliPath } : {}),
+  };
+
   let execution: RunExecution;
   try {
     execution = await input.executor.submit({
       scopeId: input.scopeId,
-      policy,
+      policy: effectivePolicy,
       sessionId,
       threadId,
       model: resolveModelArg(
@@ -157,10 +191,11 @@ export async function startRunFlow(input: StartRunFlowInput): Promise<StartRunFl
               .filter((path): path is string => Boolean(path))
           : undefined,
       stopGraceMs: input.stopGraceMs,
-      // Agent kits resolve their data roots from the workspace the run
-      // actually uses, which may differ from `workspaces.default` after a
-      // `/cd`. Tools invoked inside the session read this instead of guessing.
-      env: { ...input.env, LARK_CHANNEL_WORKSPACE: workspace.cwdRealpath },
+      extraSystemPrompt,
+      // Agent kits and persona CLI resolve their data roots from the workspace
+      // the run actually uses, which may differ from `workspaces.default` after
+      // a `/cd`. Tools invoked inside the session read this instead of guessing.
+      env: { ...baseCliEnv, ...input.env, LARK_CHANNEL_WORKSPACE: workspace.cwdRealpath },
       observability: input.observability,
     });
   } catch (err) {
