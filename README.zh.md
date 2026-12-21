@@ -30,7 +30,9 @@
 
 - **随手记（前缀路由）。** 微信里以「随手记」开头的一句话，在进模型之前就被直接写进按天聚合的 Markdown，原文不改、不追问、只回一个 ✓。和「想法」并列：想法负责梳理，随手记负责先把话放下。参见[随手记](docs/MEMO.zh.md)。
 
-- **Agent 能力包（kits）。** 把「记想法、记账、待办、收集、定时报告」这些成熟的 Agent 业务规则、工具和数据打成能力包，随 profile 自动装进工作区即可在聊天里使用；`kit install/update/uninstall` 只维护工作区，不碰脚本插件的执行链路。参见[Agent 能力包文档](docs/AGENT_KITS.zh.md)。
+- **人设与记忆（Persona & Memory）。** 按 profile 显式开启的系统级外置记忆：工作区根目录维护 `SOUL.md`（人设）、`USER.md`（用户画像与边界）和 `MEMORY.md`（跨会话记忆）三份纯文本 Markdown；支持私聊强隔离、增量注入、超水位线后台自动精简与快照一键回滚（`profile persona` / `persona`）。参见[人设与记忆](docs/PERSONA.zh.md)。
+
+- **Agent 能力包（kits）。** 把「记想法、记账、待办（支持自定义分类增删改查）、收集、定时报告」这些成熟的 Agent 业务规则、工具和数据打成能力包，随 profile 自动装进工作区即可在聊天里使用；`kit install/update/uninstall` 只维护工作区，不碰脚本插件的执行链路。参见[Agent 能力包文档](docs/AGENT_KITS.zh.md)。
 
 ## 三条通路，互相独立
 
@@ -133,6 +135,7 @@ profile 的通路、agent 和运行中的 pid。
 - [docs/UPGRADE.zh.md](./docs/UPGRADE.zh.md) — 升级流程、发布包布局（版本目录 + `current` 链接）与回滚。
 - [docs/AGENT_KITS.zh.md](./docs/AGENT_KITS.zh.md) — Agent 能力包：和脚本插件的分工、安装与升级、内置包清单、自己写一个包。
 - [docs/MEMO.zh.md](./docs/MEMO.zh.md) — 随手记：触发词、落盘格式、配置命令与边界。
+- [docs/PERSONA.zh.md](./docs/PERSONA.zh.md) — 人设与记忆：SOUL/USER/MEMORY 三文件、隐私隔离、水位线整理与快照回滚。
 - [飞书文档](https://larkcommunity.feishu.cn/docx/OaRIdFIRFoLM3xxTmKwcetHqn5e)
 - [docs/GIT_COMMIT_RULES.md](./docs/GIT_COMMIT_RULES.md) — 提交/推送规则与密钥扫描。
 

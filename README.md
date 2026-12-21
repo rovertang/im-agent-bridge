@@ -34,7 +34,11 @@ Upstream baseline verified on 2026-12-06 against [`5898681`](https://github.com/
 - **Script profiles and capture plugin.** Run trusted local message handlers without an agent,
   with durable work queues and text, URL and media collection. Capture is model-free. See the [script guide](docs/SCRIPT_PLUGINS.zh.md).
 
-- **Agent kits.** Capability packs for agent mode (ideas, ledger, todos, collect, scheduled reports):
+- **Quick notes (prefix-routed memo).** WeChat messages starting with the configured trigger (default `随手记`) are appended verbatim to a daily Markdown file before the agent runs, with a one-line `✓` acknowledgement. See the [memo guide](docs/MEMO.zh.md).
+
+- **Persona & Memory (opt-in per profile).** Externalize agent persona (`SOUL.md`), user profile & boundaries (`USER.md`), and cross-session memory (`MEMORY.md`) as plain Markdown files in the profile workspace, with private-chat isolation, incremental injection, watermark-triggered background compaction, and one-command snapshot rollback (`profile persona` / `persona`). See the [persona & memory guide](docs/PERSONA.zh.md).
+
+- **Agent kits.** Capability packs for agent mode (ideas, ledger, todos with customizable categories, collect, scheduled reports):
   business rules in `AGENTS.md`, deterministic Python tools, and data that stays inside the profile
   workspace. They ship with the bridge and are installed into a new profile automatically;
   `kit install/update/uninstall` remains available and touches only the workspace. See the
@@ -147,6 +151,9 @@ agent and running pid.
   the upstream bridge docs, kept verbatim for inherited features.
 - [Feishu walkthrough](https://larkcommunity.feishu.cn/docx/OaRIdFIRFoLM3xxTmKwcetHqn5e)
 - [docs/UPGRADE.zh.md](./docs/UPGRADE.zh.md) — upgrade flow, release-package layout (versioned dirs + a `current` symlink) and rollback.
+- [docs/AGENT_KITS.zh.md](./docs/AGENT_KITS.zh.md) — agent kits: separation from script plugins, install/update, built-in kits, and authoring guide.
+- [docs/MEMO.zh.md](./docs/MEMO.zh.md) — prefix-routed quick notes: trigger words, daily Markdown layout, and CLI configuration.
+- [docs/PERSONA.zh.md](./docs/PERSONA.zh.md) — persona & memory: `SOUL.md`/`USER.md`/`MEMORY.md`, privacy isolation, watermark compaction, and snapshot rollback.
 - [docs/GIT_COMMIT_RULES.md](./docs/GIT_COMMIT_RULES.md) — commit/push rules and secret scanning.
 
 ## Development

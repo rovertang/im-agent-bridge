@@ -760,7 +760,7 @@ lark-channel-bridge kit uninstall ideas --profile wx
 - **关闭自动安装**：设环境变量 `LARK_CHANNEL_NO_KITS=1`。
 - **和脚本插件的关系**：`plugins/capture` 是“一条消息一个 note”的采集管道；`kits/collect` 是对话式的收集归档。
   两者同时安装没有冲突，详见 [Agent 能力包文档](docs/AGENT_KITS.zh.md)。
-- **内置包**：`ideas` 记想法、`ledger` 记账、`todos` 记待办、`collect` 收集、`schedules` 综合日报/月报。
+- **内置包**：`ideas` 记想法、`ledger` 记账、`todos` 记待办（支持自定义分类增删改查与可改名默认兜底分类）、`collect` 收集、`schedules` 综合日报/月报。
 - **仍然靠规则**：确认门写在包的 `AGENTS.md` 里，桥接层的“草稿 + 确认闸门”原语尚未实现
   （属于后续待办，见 [Agent 能力包文档](docs/AGENT_KITS.zh.md) §8）。误写风险靠 `inbox/` 草稿和包的写入入口收敛。
 
@@ -792,6 +792,21 @@ lark-channel-bridge schedule disable|enable <id> --profile wx-alt
   `--scope <chatId>`，但运行侧还没接）。
 - **微信推送的限制**：定时回复复用最近一次会话的 `context_token`。如果很久没和 bot 说过话，平台可能拒绝
   主动发送（日志里会有发送失败），此时产物仍应落盘——把"执行"和"送达"当成两件事。
+
+### 5.10 人设与记忆（Persona & Memory）
+
+默认关闭，按 profile 显式开启；开启后在工作区根目录维护 `SOUL.md`（人设）、`USER.md`（用户画像与记忆边界）
+和 `MEMORY.md`（跨会话核心记忆）三份纯文本 Markdown，并在 `.persona/history/` 保留自动快照。
+
+```bash
+lark-channel-bridge profile persona wx --enable          # 开启并初始化缺失文件
+lark-channel-bridge profile persona wx --show            # 查看配置与实时字数水位
+lark-channel-bridge persona status --profile wx          # 查看水位与快照数
+lark-channel-bridge persona rollback memory --profile wx # 回滚到上一版快照
+```
+
+- **隐私隔离**：`SOUL.md` 所有会话均注入；`USER.md` 与 `MEMORY.md` 仅在 `personal` 模式私聊注入，群聊和 `team` 模式绝不注入。
+- **增量注入与自动整理**：仅在首轮会话或文件变更时注入；超过水位线（默认 80%）时由后台独立会话按规则精简并先写快照，`SOUL.md` 不静默改写。完整配置与边界见 [docs/PERSONA.zh.md](docs/PERSONA.zh.md)。
 
 ## 6. 常见问题与排错
 
