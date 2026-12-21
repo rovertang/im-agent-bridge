@@ -19,7 +19,7 @@
 | --- | --- | --- |
 | `ideas` | 记想法：第一人称整理、确认后存 Markdown | Python 3.10+ |
 | `ledger` | 记账：简单/标准两种模式，SQLite + CSV/Markdown 导出 | Python 3.10+ |
-| `todos` | 记待办：SQLite、提醒走 Bridge 定时任务 | Python 3.10+，Bridge 正在运行 |
+| `todos` | 记待办：SQLite、自定义分类增删改查、提醒走 Bridge 定时任务 | Python 3.10+，Bridge 正在运行 |
 | `collect` | 收集：文字、网页、文档、图片、视频、语音（语音只归档不转写） | Python 3.10+；抓网页需要 `plugins/capture`（wxlink） |
 | `schedules` | 综合定时任务：日报/月报按模块读取、成稿、回传 | Python 3.10+；读取的能力包可以缺省，缺的章节标“未安装，已跳过” |
 

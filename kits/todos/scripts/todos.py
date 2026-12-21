@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import json
 import os
 import re
@@ -14,7 +15,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import date, datetime, time
 from pathlib import Path
-from typing import Callable, Iterable, Protocol, Sequence
+from typing import Callable, Iterable, Iterator, Protocol, Sequence
 from zoneinfo import ZoneInfo
 
 
@@ -24,7 +25,10 @@ MODULE_ROOT = Path(__file__).resolve().parents[1]
 WORKSPACE_ROOT = Path(os.environ.get("LARK_CHANNEL_WORKSPACE") or MODULE_ROOT.parent.parent)
 DEFAULT_DATA_ROOT = MODULE_ROOT / "data"
 SHANGHAI = ZoneInfo("Asia/Shanghai")
-CATEGORIES = ("工作", "生活", "购物", "财务", "未分类")
+DEFAULT_CATEGORY_ID = "cat_default"
+INITIAL_DEFAULT_CATEGORY = "未分类"
+DEFAULT_CATEGORY_SORT_ORDER = 1_000_000
+MAX_CATEGORY_LENGTH = 20
 TODO_STATUSES = ("pending", "completed", "cancelled")
 REMINDER_ACTIVE = ("creating", "scheduled", "failed")
 REMINDER_CANCELABLE = (*REMINDER_ACTIVE, "cancel_failed")
@@ -61,6 +65,20 @@ def clean(value: str, field: str, *, allow_empty: bool = False) -> str:
     result = " ".join(str(value).split()).strip()
     if not result and not allow_empty:
         raise ValueError(f"{field} must not be empty")
+    return result
+
+
+def clean_category_name(value: str) -> str:
+    raw = str(value)
+    if "\n" in raw or "\r" in raw:
+        raise ValueError("category name must not contain line breaks")
+    result = " ".join(raw.split()).strip()
+    if not result:
+        raise ValueError("category name must not be empty")
+    if "|" in result:
+        raise ValueError("category name must not contain '|'")
+    if len(result) > MAX_CATEGORY_LENGTH:
+        raise ValueError(f"category name must be at most {MAX_CATEGORY_LENGTH} characters")
     return result
 
 
@@ -129,6 +147,35 @@ class BridgeScheduler:
 
 
 @dataclass(frozen=True)
+class Category:
+    id: str
+    name: str
+    is_default: int
+    sort_order: int
+    created_at: str
+    updated_at: str
+    pending_count: int = 0
+    history_count: int = 0
+
+    @property
+    def total_count(self) -> int:
+        return self.pending_count + self.history_count
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "is_default": bool(self.is_default),
+            "sort_order": self.sort_order,
+            "pending_count": self.pending_count,
+            "history_count": self.history_count,
+            "total_count": self.total_count,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+        }
+
+
+@dataclass(frozen=True)
 class Todo:
     id: str
     title: str
@@ -141,6 +188,7 @@ class Todo:
     updated_at: str
     completed_at: str
     cancelled_at: str
+    category_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -158,11 +206,22 @@ class Reminder:
 
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS categories (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE,
+  is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS categories_single_default
+  ON categories(is_default) WHERE is_default = 1;
 CREATE TABLE IF NOT EXISTS todos (
   id TEXT PRIMARY KEY,
   title TEXT NOT NULL,
   note TEXT NOT NULL DEFAULT '',
   category TEXT NOT NULL,
+  category_id TEXT NOT NULL DEFAULT '' REFERENCES categories(id),
   due_at TEXT NOT NULL DEFAULT '',
   all_day INTEGER NOT NULL DEFAULT 0 CHECK (all_day IN (0, 1)),
   status TEXT NOT NULL CHECK (status IN ('pending', 'completed', 'cancelled')),
@@ -188,6 +247,14 @@ CREATE INDEX IF NOT EXISTS reminders_todo_id ON reminders(todo_id);
 CREATE INDEX IF NOT EXISTS reminders_status ON reminders(status);
 """
 
+TODO_SELECT_WITH_CATEGORY = """
+SELECT t.id, t.title, t.note, COALESCE(c.name, t.category) AS category,
+       t.due_at, t.all_day, t.status, t.created_at, t.updated_at,
+       t.completed_at, t.cancelled_at, t.category_id
+FROM todos t
+LEFT JOIN categories c ON c.id = t.category_id
+"""
+
 
 class TodoService:
     def __init__(
@@ -205,21 +272,298 @@ class TodoService:
             return
         self.root.mkdir(parents=True, exist_ok=True)
         self.history_dir.mkdir(parents=True, exist_ok=True)
-        with self.connect() as connection:
-            connection.executescript(SCHEMA)
+        self._init_db()
 
-    def connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def connect(self) -> Iterator[sqlite3.Connection]:
         if self.read_only:
             connection = sqlite3.connect(self.db_path.resolve().as_uri() + "?mode=ro", uri=True)
         else:
             connection = sqlite3.connect(self.db_path)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
-        return connection
+        try:
+            with connection:
+                yield connection
+        finally:
+            connection.close()
+
+    def _has_categories_schema(self, connection: sqlite3.Connection) -> bool:
+        table = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'categories'"
+        ).fetchone()
+        if table is None:
+            return False
+        columns = {row["name"] for row in connection.execute("PRAGMA table_info(todos)").fetchall()}
+        return "category_id" in columns
+
+    def _init_db(self) -> None:
+        with self.connect() as connection:
+            connection.executescript(SCHEMA)
+            columns = {row["name"] for row in connection.execute("PRAGMA table_info(todos)").fetchall()}
+            if "category_id" not in columns:
+                connection.execute("ALTER TABLE todos ADD COLUMN category_id TEXT NOT NULL DEFAULT ''")
+            connection.execute("CREATE INDEX IF NOT EXISTS todos_category_id ON todos(category_id)")
+
+            now_text = iso(self.now().astimezone(SHANGHAI))
+            default_row = connection.execute(
+                "SELECT id, name FROM categories WHERE is_default = 1"
+            ).fetchone()
+            if default_row is None:
+                existing_initial = connection.execute(
+                    "SELECT id, name FROM categories WHERE name = ?",
+                    (INITIAL_DEFAULT_CATEGORY,),
+                ).fetchone()
+                if existing_initial is not None:
+                    connection.execute(
+                        "UPDATE categories SET is_default = 1, sort_order = ?, updated_at = ? WHERE id = ?",
+                        (DEFAULT_CATEGORY_SORT_ORDER, now_text, existing_initial["id"]),
+                    )
+                    default_id, default_name = existing_initial["id"], existing_initial["name"]
+                else:
+                    connection.execute(
+                        """INSERT INTO categories (id, name, is_default, sort_order, created_at, updated_at)
+                        VALUES (?, ?, 1, ?, ?, ?)""",
+                        (
+                            DEFAULT_CATEGORY_ID, INITIAL_DEFAULT_CATEGORY,
+                            DEFAULT_CATEGORY_SORT_ORDER, now_text, now_text,
+                        ),
+                    )
+                    default_id, default_name = DEFAULT_CATEGORY_ID, INITIAL_DEFAULT_CATEGORY
+            else:
+                default_id, default_name = default_row["id"], default_row["name"]
+
+            # Backfill legacy v1.0.0 todos rows that have no category_id yet.
+            legacy_names = [
+                row["category"]
+                for row in connection.execute(
+                    "SELECT DISTINCT category FROM todos WHERE category_id = '' ORDER BY category"
+                ).fetchall()
+            ]
+            if legacy_names:
+                next_sort = (
+                    connection.execute(
+                        "SELECT COALESCE(MAX(sort_order), 0) FROM categories WHERE is_default = 0"
+                    ).fetchone()[0]
+                    + 10
+                )
+                for raw_name in legacy_names:
+                    cleaned = " ".join(str(raw_name).split()).strip()
+                    if not cleaned:
+                        connection.execute(
+                            "UPDATE todos SET category_id = ?, category = ? WHERE category_id = '' AND category = ?",
+                            (default_id, default_name, raw_name),
+                        )
+                        continue
+                    cat_row = connection.execute(
+                        "SELECT id, name FROM categories WHERE name = ?", (cleaned,)
+                    ).fetchone()
+                    if cat_row is None:
+                        cat_id = "cat_" + uuid.uuid4().hex[:10]
+                        connection.execute(
+                            """INSERT INTO categories (id, name, is_default, sort_order, created_at, updated_at)
+                            VALUES (?, ?, 0, ?, ?, ?)""",
+                            (cat_id, cleaned, next_sort, now_text, now_text),
+                        )
+                        next_sort += 10
+                        cat_name = cleaned
+                    else:
+                        cat_id, cat_name = cat_row["id"], cat_row["name"]
+                    connection.execute(
+                        "UPDATE todos SET category_id = ?, category = ? WHERE category_id = '' AND category = ?",
+                        (cat_id, cat_name, raw_name),
+                    )
+
+    def _default_category(self, connection: sqlite3.Connection) -> Category:
+        row = connection.execute(
+            "SELECT * FROM categories WHERE is_default = 1"
+        ).fetchone()
+        if row is None:
+            raise ValueError("default category is missing")
+        return Category(**dict(row))
+
+    def _category_by_name(self, connection: sqlite3.Connection, name: str) -> Category | None:
+        cleaned = clean_category_name(name)
+        row = connection.execute(
+            "SELECT * FROM categories WHERE name = ?", (cleaned,)
+        ).fetchone()
+        return Category(**dict(row)) if row is not None else None
+
+    def _require_category(self, connection: sqlite3.Connection, name: str) -> Category:
+        category = self._category_by_name(connection, name)
+        if category is None:
+            available = [
+                row["name"]
+                for row in connection.execute(
+                    "SELECT name FROM categories ORDER BY is_default ASC, sort_order ASC, created_at ASC, name ASC"
+                ).fetchall()
+            ]
+            raise ValueError(
+                f"category not found: {clean_category_name(name)} (available: {', '.join(available)})"
+            )
+        return category
+
+    def _category_counts(self, connection: sqlite3.Connection, category_id: str) -> tuple[int, int]:
+        row = connection.execute(
+            """SELECT
+                COALESCE(SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END), 0) AS pending_count,
+                COALESCE(SUM(CASE WHEN status IN ('completed', 'cancelled') THEN 1 ELSE 0 END), 0) AS history_count
+            FROM todos WHERE category_id = ?""",
+            (category_id,),
+        ).fetchone()
+        return int(row["pending_count"]), int(row["history_count"])
+
+    def list_categories(self) -> list[Category]:
+        if self.read_only and not self.db_path.exists():
+            return [
+                Category(
+                    id=DEFAULT_CATEGORY_ID,
+                    name=INITIAL_DEFAULT_CATEGORY,
+                    is_default=1,
+                    sort_order=DEFAULT_CATEGORY_SORT_ORDER,
+                    created_at="",
+                    updated_at="",
+                )
+            ]
+        with self.connect() as connection:
+            if self.read_only and not self._has_categories_schema(connection):
+                rows = connection.execute(
+                    """SELECT category,
+                        COALESCE(SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END), 0) AS pending_count,
+                        COALESCE(SUM(CASE WHEN status IN ('completed', 'cancelled') THEN 1 ELSE 0 END), 0) AS history_count
+                    FROM todos GROUP BY category ORDER BY category"""
+                ).fetchall()
+                counts = {row["category"]: (int(row["pending_count"]), int(row["history_count"])) for row in rows}
+                result: list[Category] = []
+                sort = 10
+                for name, (pending_count, history_count) in counts.items():
+                    if name == INITIAL_DEFAULT_CATEGORY:
+                        continue
+                    result.append(
+                        Category(
+                            id="", name=name, is_default=0, sort_order=sort,
+                            created_at="", updated_at="",
+                            pending_count=pending_count, history_count=history_count,
+                        )
+                    )
+                    sort += 10
+                default_pending, default_history = counts.get(INITIAL_DEFAULT_CATEGORY, (0, 0))
+                result.append(
+                    Category(
+                        id=DEFAULT_CATEGORY_ID, name=INITIAL_DEFAULT_CATEGORY, is_default=1,
+                        sort_order=DEFAULT_CATEGORY_SORT_ORDER, created_at="", updated_at="",
+                        pending_count=default_pending, history_count=default_history,
+                    )
+                )
+                return result
+            rows = connection.execute(
+                """SELECT c.id, c.name, c.is_default, c.sort_order, c.created_at, c.updated_at,
+                    COALESCE(SUM(CASE WHEN t.status = 'pending' THEN 1 ELSE 0 END), 0) AS pending_count,
+                    COALESCE(SUM(CASE WHEN t.status IN ('completed', 'cancelled') THEN 1 ELSE 0 END), 0) AS history_count
+                FROM categories c
+                LEFT JOIN todos t ON t.category_id = c.id
+                GROUP BY c.id
+                ORDER BY c.is_default ASC, c.sort_order ASC, c.created_at ASC, c.name ASC"""
+            ).fetchall()
+        return [Category(**dict(row)) for row in rows]
+
+    def add_category(self, name: str) -> Category:
+        cleaned = clean_category_name(name)
+        now_text = iso(self.now().astimezone(SHANGHAI))
+        with self.connect() as connection:
+            if self._category_by_name(connection, cleaned) is not None:
+                raise ValueError(f"category already exists: {cleaned}")
+            next_sort = (
+                connection.execute(
+                    "SELECT COALESCE(MAX(sort_order), 0) FROM categories WHERE is_default = 0"
+                ).fetchone()[0]
+                + 10
+            )
+            cat_id = "cat_" + uuid.uuid4().hex[:10]
+            connection.execute(
+                """INSERT INTO categories (id, name, is_default, sort_order, created_at, updated_at)
+                VALUES (?, ?, 0, ?, ?, ?)""",
+                (cat_id, cleaned, next_sort, now_text, now_text),
+            )
+            row = connection.execute("SELECT * FROM categories WHERE id = ?", (cat_id,)).fetchone()
+        self.export()
+        return Category(**dict(row))
+
+    def rename_category(self, old_name: str, new_name: str) -> tuple[Category, int, int]:
+        cleaned_old = clean_category_name(old_name)
+        cleaned_new = clean_category_name(new_name)
+        now_text = iso(self.now().astimezone(SHANGHAI))
+        with self.connect() as connection:
+            existing = self._category_by_name(connection, cleaned_old)
+            if existing is None:
+                raise ValueError(f"category not found: {cleaned_old}")
+            if cleaned_new == existing.name:
+                raise ValueError("new category name is unchanged")
+            if self._category_by_name(connection, cleaned_new) is not None:
+                raise ValueError(f"category already exists: {cleaned_new}")
+            pending_count, history_count = self._category_counts(connection, existing.id)
+            connection.execute(
+                "UPDATE categories SET name = ?, updated_at = ? WHERE id = ?",
+                (cleaned_new, now_text, existing.id),
+            )
+            connection.execute(
+                "UPDATE todos SET category = ? WHERE category_id = ?",
+                (cleaned_new, existing.id),
+            )
+            row = connection.execute("SELECT * FROM categories WHERE id = ?", (existing.id,)).fetchone()
+        self.export()
+        return Category(**dict(row), pending_count=pending_count, history_count=history_count), pending_count, history_count
+
+    def delete_category(
+        self, name: str, *, move_to: str | None = None, to_default: bool = False,
+    ) -> tuple[Category, Category | None, int, int]:
+        cleaned = clean_category_name(name)
+        if move_to is not None and to_default:
+            raise ValueError("use either move_to or to_default")
+        with self.connect() as connection:
+            existing = self._category_by_name(connection, cleaned)
+            if existing is None:
+                raise ValueError(f"category not found: {cleaned}")
+            if existing.is_default:
+                raise ValueError(
+                    f"cannot delete default category '{existing.name}'; you may rename it instead"
+                )
+            pending_count, history_count = self._category_counts(connection, existing.id)
+            total = pending_count + history_count
+            target: Category | None = None
+            if move_to is not None:
+                target = self._category_by_name(connection, move_to)
+                if target is None:
+                    raise ValueError(f"target category not found: {clean_category_name(move_to)}")
+                if target.id == existing.id:
+                    raise ValueError("cannot move todos to the category being deleted")
+            elif to_default:
+                target = self._default_category(connection)
+
+            if total > 0:
+                if target is None:
+                    default_cat = self._default_category(connection)
+                    raise ValueError(
+                        f"category '{existing.name}' still has {total} todo(s) "
+                        f"(pending: {pending_count}, history: {history_count}); "
+                        f"specify --to-default (moves to '{default_cat.name}') or --move-to <category>"
+                    )
+                connection.execute(
+                    "UPDATE todos SET category_id = ?, category = ? WHERE category_id = ?",
+                    (target.id, target.name, existing.id),
+                )
+            connection.execute("DELETE FROM categories WHERE id = ?", (existing.id,))
+        self.export()
+        return existing, target, pending_count, history_count
 
     def _todo(self, todo_id: str) -> Todo:
         with self.connect() as connection:
-            row = connection.execute("SELECT * FROM todos WHERE id = ?", (todo_id,)).fetchone()
+            if self.read_only and not self._has_categories_schema(connection):
+                row = connection.execute("SELECT * FROM todos WHERE id = ?", (todo_id,)).fetchone()
+            else:
+                row = connection.execute(
+                    TODO_SELECT_WITH_CATEGORY + " WHERE t.id = ?", (todo_id,)
+                ).fetchone()
         if row is None:
             raise ValueError(f"todo not found: {todo_id}")
         return Todo(**dict(row))
@@ -232,14 +576,12 @@ class TodoService:
         return [Reminder(**dict(row)) for row in rows]
 
     def add(
-        self, *, title: str, note: str = "", category: str = "未分类",
+        self, *, title: str, note: str = "", category: str | None = None,
         due: str | None = None, due_date: str | None = None,
         remind_at: Sequence[str] = (), no_default_reminder: bool = False,
     ) -> tuple[Todo, list[str]]:
         title = clean(title, "title")
         note = str(note).strip()
-        if category not in CATEGORIES:
-            raise ValueError("category must be one of: " + ", ".join(CATEGORIES))
         if due and due_date:
             raise ValueError("use either due or due_date")
         due_moment = parse_moment(due) if due else parse_due_date(due_date) if due_date else None
@@ -261,11 +603,19 @@ class TodoService:
             ("rem_" + uuid.uuid4().hex[:10], moment) for moment in moments
         ]
         with self.connect() as connection:
+            resolved_category = (
+                self._default_category(connection)
+                if category is None
+                else self._require_category(connection, category)
+            )
             connection.execute(
                 """INSERT INTO todos
-                (id, title, note, category, due_at, all_day, status, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)""",
-                (todo_id, title, note, category, iso(due_moment), all_day, created, created),
+                (id, title, note, category, category_id, due_at, all_day, status, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)""",
+                (
+                    todo_id, title, note, resolved_category.name, resolved_category.id,
+                    iso(due_moment), all_day, created, created,
+                ),
             )
             for reminder_id, moment in reminder_rows:
                 connection.execute(
@@ -298,36 +648,80 @@ class TodoService:
         self.export()
         return self._todo(todo_id), failures
 
-    def list(self, *, status: str = "pending", day: str | None = None) -> list[Todo]:
+    def list(
+        self, *, status: str = "pending", day: str | None = None, category: str | None = None,
+    ) -> list[Todo]:
         if status not in (*TODO_STATUSES, "all"):
             raise ValueError("invalid status")
+        if day:
+            date.fromisoformat(day)
+        cleaned_category = clean_category_name(category) if category is not None else None
         if self.read_only and not self.db_path.exists():
+            if cleaned_category is not None and cleaned_category != INITIAL_DEFAULT_CATEGORY:
+                raise ValueError(
+                    f"category not found: {cleaned_category} (available: {INITIAL_DEFAULT_CATEGORY})"
+                )
             return []
         with self.connect() as connection:
-            if status == "all":
+            if self.read_only and not self._has_categories_schema(connection):
+                conditions: list[str] = []
+                params: list[object] = []
+                if status != "all":
+                    conditions.append("status = ?")
+                    params.append(status)
+                if cleaned_category is not None:
+                    existing = {
+                        row["category"]
+                        for row in connection.execute("SELECT DISTINCT category FROM todos").fetchall()
+                    } | {INITIAL_DEFAULT_CATEGORY}
+                    if cleaned_category not in existing:
+                        raise ValueError(
+                            f"category not found: {cleaned_category} (available: {', '.join(sorted(existing))})"
+                        )
+                    conditions.append("category = ?")
+                    params.append(cleaned_category)
+                where = f" WHERE {' AND '.join(conditions)}" if conditions else ""
                 rows = connection.execute(
-                    "SELECT * FROM todos ORDER BY (due_at = ''), due_at, created_at"
+                    f"SELECT * FROM todos{where} ORDER BY (due_at = ''), due_at, created_at",
+                    tuple(params),
                 ).fetchall()
             else:
+                conditions = []
+                params = []
+                if status != "all":
+                    conditions.append("t.status = ?")
+                    params.append(status)
+                if cleaned_category is not None:
+                    cat = self._require_category(connection, cleaned_category)
+                    conditions.append("t.category_id = ?")
+                    params.append(cat.id)
+                where = f" WHERE {' AND '.join(conditions)}" if conditions else ""
                 rows = connection.execute(
-                    "SELECT * FROM todos WHERE status = ? ORDER BY (due_at = ''), due_at, created_at",
-                    (status,),
+                    f"{TODO_SELECT_WITH_CATEGORY}{where} ORDER BY (t.due_at = ''), t.due_at, t.created_at",
+                    tuple(params),
                 ).fetchall()
         todos = [Todo(**dict(row)) for row in rows]
         if day:
-            date.fromisoformat(day)
             todos = [todo for todo in todos if todo.due_at[:10] == day]
         return todos
 
     def search(self, query: str) -> list[Todo]:
         pattern = "%" + clean(query, "query") + "%"
         with self.connect() as connection:
-            rows = connection.execute(
-                """SELECT * FROM todos
-                WHERE title LIKE ? OR note LIKE ?
-                ORDER BY status != 'pending', (due_at = ''), due_at, created_at""",
-                (pattern, pattern),
-            ).fetchall()
+            if self.read_only and not self._has_categories_schema(connection):
+                rows = connection.execute(
+                    """SELECT * FROM todos
+                    WHERE title LIKE ? OR note LIKE ?
+                    ORDER BY status != 'pending', (due_at = ''), due_at, created_at""",
+                    (pattern, pattern),
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    TODO_SELECT_WITH_CATEGORY
+                    + """ WHERE t.title LIKE ? OR t.note LIKE ?
+                    ORDER BY t.status != 'pending', (t.due_at = ''), t.due_at, t.created_at""",
+                    (pattern, pattern),
+                ).fetchall()
         return [Todo(**dict(row)) for row in rows]
 
     def edit(
@@ -341,14 +735,17 @@ class TodoService:
             raise ValueError("no changes requested")
         new_title = clean(title, "title") if title is not None else todo.title
         new_note = str(note).strip() if note is not None else todo.note
-        new_category = category if category is not None else todo.category
-        if new_category not in CATEGORIES:
-            raise ValueError("category must be one of: " + ", ".join(CATEGORIES))
         updated = iso(self.now().astimezone(SHANGHAI))
         with self.connect() as connection:
+            if category is not None:
+                resolved = self._require_category(connection, category)
+                new_category, new_category_id = resolved.name, resolved.id
+            else:
+                new_category, new_category_id = todo.category, todo.category_id
             connection.execute(
-                "UPDATE todos SET title = ?, note = ?, category = ?, updated_at = ? WHERE id = ?",
-                (new_title, new_note, new_category, updated, todo_id),
+                """UPDATE todos SET title = ?, note = ?, category = ?, category_id = ?, updated_at = ?
+                WHERE id = ?""",
+                (new_title, new_note, new_category, new_category_id, updated, todo_id),
             )
         self.export()
         return self._todo(todo_id)
@@ -508,8 +905,12 @@ class TodoService:
     def fire(self, reminder_id: str) -> str:
         with self.connect() as connection:
             row = connection.execute(
-                """SELECT r.*, t.title, t.note, t.category, t.due_at, t.all_day, t.status AS todo_status
-                FROM reminders r JOIN todos t ON t.id = r.todo_id WHERE r.id = ?""",
+                """SELECT r.*, t.title, t.note, COALESCE(c.name, t.category) AS category,
+                t.due_at, t.all_day, t.status AS todo_status
+                FROM reminders r
+                JOIN todos t ON t.id = r.todo_id
+                LEFT JOIN categories c ON c.id = t.category_id
+                WHERE r.id = ?""",
                 (reminder_id,),
             ).fetchone()
         if row is None:
@@ -583,8 +984,16 @@ class TodoService:
         return "\n".join(lines)
 
     def export(self) -> None:
+        categories = self.list_categories()
+        category_summary = "、".join(
+            f"{item.name}（默认）" if item.is_default else item.name for item in categories
+        )
         pending = self.list(status="pending")
-        lines = ["# 当前待办", "", "<!-- Generated from todos.db; do not edit manually. -->", ""]
+        lines = [
+            "# 当前待办", "",
+            "<!-- Generated from todos.db; do not edit manually. -->", "",
+            f"当前分类：{category_summary}", "",
+        ]
         if not pending:
             lines.extend(["暂无待办。", ""])
         else:
@@ -611,7 +1020,7 @@ class TodoService:
 
         with self.connect() as connection:
             rows = connection.execute(
-                "SELECT * FROM todos WHERE status != 'pending' ORDER BY updated_at, id"
+                TODO_SELECT_WITH_CATEGORY + " WHERE t.status != 'pending' ORDER BY t.updated_at, t.id"
             ).fetchall()
         by_month: dict[str, list[Todo]] = {}
         for row in rows:
@@ -639,6 +1048,29 @@ class TodoService:
             integrity = connection.execute("PRAGMA integrity_check").fetchone()[0]
             if integrity != "ok":
                 errors.append(f"database integrity: {integrity}")
+            defaults = connection.execute(
+                "SELECT COUNT(*) FROM categories WHERE is_default = 1"
+            ).fetchone()[0]
+            if defaults != 1:
+                errors.append(f"default category count: expected 1, got {defaults}")
+            for row in connection.execute("SELECT id, name FROM categories").fetchall():
+                try:
+                    if clean_category_name(row["name"]) != row["name"]:
+                        errors.append(f"{row['id']}: category name is not normalized")
+                except ValueError as exc:
+                    errors.append(f"{row['id']}: {exc}")
+            orphan_categories = connection.execute(
+                """SELECT COUNT(*) FROM todos t
+                LEFT JOIN categories c ON c.id = t.category_id WHERE c.id IS NULL"""
+            ).fetchone()[0]
+            if orphan_categories:
+                errors.append(f"todos with missing category_id: {orphan_categories}")
+            mismatched_names = connection.execute(
+                """SELECT COUNT(*) FROM todos t
+                JOIN categories c ON c.id = t.category_id WHERE t.category != c.name"""
+            ).fetchone()[0]
+            if mismatched_names:
+                errors.append(f"todos with stale category name: {mismatched_names}")
             orphan = connection.execute(
                 """SELECT COUNT(*) FROM reminders r
                 LEFT JOIN todos t ON t.id = r.todo_id WHERE t.id IS NULL"""
@@ -657,6 +1089,15 @@ class TodoService:
                 if row["cron"] != cron_for(moment):
                     errors.append(f"{row['id']}: cron does not match remind_at")
         return errors
+
+
+def category_line(category: Category) -> str:
+    details = []
+    if category.is_default:
+        details.append("默认")
+    details.append(f"未完成 {category.pending_count} 条")
+    details.append(f"历史 {category.history_count} 条")
+    return f"- {category.name}（{'；'.join(details)}）"
 
 
 def todo_text(todo: Todo, reminders: Sequence[Reminder] = ()) -> str:
@@ -680,7 +1121,7 @@ def build_parser() -> argparse.ArgumentParser:
     add = subparsers.add_parser("add")
     add.add_argument("--title", required=True)
     add.add_argument("--note", default="")
-    add.add_argument("--category", choices=CATEGORIES, default="未分类")
+    add.add_argument("--category", default=None)
     due = add.add_mutually_exclusive_group()
     due.add_argument("--due")
     due.add_argument("--due-date")
@@ -690,6 +1131,7 @@ def build_parser() -> argparse.ArgumentParser:
     listing = subparsers.add_parser("list")
     listing.add_argument("--status", choices=(*TODO_STATUSES, "all"), default="pending")
     listing.add_argument("--date")
+    listing.add_argument("--category")
     listing.add_argument("--json", action="store_true")
     listing.add_argument("--read-only", action="store_true", help="read without initializing or modifying data")
 
@@ -704,7 +1146,7 @@ def build_parser() -> argparse.ArgumentParser:
     edit.add_argument("todo_id")
     edit.add_argument("--title")
     edit.add_argument("--note")
-    edit.add_argument("--category", choices=CATEGORIES)
+    edit.add_argument("--category")
 
     reschedule = subparsers.add_parser("reschedule")
     reschedule.add_argument("todo_id")
@@ -719,6 +1161,26 @@ def build_parser() -> argparse.ArgumentParser:
     for name in ("complete", "cancel"):
         command = subparsers.add_parser(name)
         command.add_argument("todo_id")
+
+    category_cmd = subparsers.add_parser("category")
+    category_sub = category_cmd.add_subparsers(dest="category_command", required=True)
+
+    cat_list = category_sub.add_parser("list")
+    cat_list.add_argument("--json", action="store_true")
+    cat_list.add_argument("--read-only", action="store_true", help="read without initializing or modifying data")
+
+    cat_add = category_sub.add_parser("add")
+    cat_add.add_argument("name")
+
+    cat_rename = category_sub.add_parser("rename")
+    cat_rename.add_argument("old_name")
+    cat_rename.add_argument("new_name")
+
+    cat_delete = category_sub.add_parser("delete")
+    cat_delete.add_argument("name")
+    cat_delete_target = cat_delete.add_mutually_exclusive_group()
+    cat_delete_target.add_argument("--to-default", action="store_true")
+    cat_delete_target.add_argument("--move-to")
 
     fire = subparsers.add_parser("fire")
     fire.add_argument("--reminder-id", required=True)
@@ -744,7 +1206,7 @@ def main(argv: Iterable[str] | None = None) -> int:
                 print("提醒创建失败：" + "；".join(failures), file=sys.stderr)
                 return 3
         elif args.command == "list":
-            todos = service.list(status=args.status, day=args.date)
+            todos = service.list(status=args.status, day=args.date, category=args.category)
             if args.json:
                 print(json.dumps([todo.__dict__ for todo in todos], ensure_ascii=False, indent=2))
             else:
@@ -779,6 +1241,37 @@ def main(argv: Iterable[str] | None = None) -> int:
             if failures:
                 print("部分 Bridge 任务清理失败：" + "；".join(failures), file=sys.stderr)
                 return 3
+        elif args.command == "category":
+            if args.category_command == "list":
+                categories = service.list_categories()
+                if args.json:
+                    print(json.dumps([item.to_dict() for item in categories], ensure_ascii=False, indent=2))
+                else:
+                    print("\n".join(category_line(item) for item in categories))
+            elif args.category_command == "add":
+                created = service.add_category(args.name)
+                categories = service.list_categories()
+                summary = "、".join(
+                    f"{item.name}（默认）" if item.is_default else item.name for item in categories
+                )
+                print(f"已新增分类：{created.name}")
+                print(f"当前分类：{summary}")
+            elif args.category_command == "rename":
+                updated, pending_count, history_count = service.rename_category(
+                    args.old_name, args.new_name
+                )
+                suffix = "（默认分类）" if updated.is_default else ""
+                print(f"已重命名分类：{clean_category_name(args.old_name)} -> {updated.name}{suffix}")
+                print(f"已同步更新待办：未完成 {pending_count} 条，历史 {history_count} 条")
+            elif args.category_command == "delete":
+                removed, target, pending_count, history_count = service.delete_category(
+                    args.name, move_to=args.move_to, to_default=args.to_default,
+                )
+                print(f"已删除分类：{removed.name}")
+                if pending_count + history_count > 0 and target is not None:
+                    print(
+                        f"已迁移待办至「{target.name}」：未完成 {pending_count} 条，历史 {history_count} 条"
+                    )
         elif args.command == "fire":
             print(service.fire(args.reminder_id))
         elif args.command == "export":

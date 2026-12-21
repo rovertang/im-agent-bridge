@@ -23,23 +23,47 @@ kits/todos/
 
 `kits/todos/data/todos.db` 是正式数据源；Markdown 是自动生成的人类可读视图。
 
+## 分类管理
+
+待办分类保存在 `todos.db` 中并按 ID 关联。新工作区默认只创建一个兜底分类（初始名为 `未分类`）；默认分类**不可删除但可以改名**，改名后依然承担默认兜底角色（未指定分类的待办以及删除其他分类时的待办都会归入默认分类）。
+
+```bash
+# 查看全部分类（含默认标记与待办计数）
+python3 kits/todos/scripts/todos.py category list
+python3 kits/todos/scripts/todos.py category list --json --read-only
+
+# 新增分类
+python3 kits/todos/scripts/todos.py category add 微任务
+
+# 重命名分类（普通分类和默认分类均可改名，关联待办自动同步）
+python3 kits/todos/scripts/todos.py category rename 微任务 零碎任务
+python3 kits/todos/scripts/todos.py category rename 未分类 收集箱
+
+# 删除分类（默认分类不可删；空分类可直接删，非空分类必须显式指定去向）
+python3 kits/todos/scripts/todos.py category delete 零碎任务
+python3 kits/todos/scripts/todos.py category delete 零碎任务 --to-default
+python3 kits/todos/scripts/todos.py category delete 零碎任务 --move-to 工作
+```
+
+通过聊天渠道新增、改名或删除分类时，须先复述影响并等待用户确认后执行。
+
 ## 新增待办
 
-无日期待办：
+无日期待办（省略 `--category` 时自动归入当前默认分类）：
 
 ```bash
 python3 kits/todos/scripts/todos.py add \
-  --title '整理会议记录' --category 工作
+  --title '整理会议记录'
 ```
 
-全天待办会默认在当天 08:00 提醒：
+指定已有分类（先通过 `category add` 创建）：
 
 ```bash
 python3 kits/todos/scripts/todos.py add \
   --title '买火车票' --category 购物 --due-date 2026-12-15
 ```
 
-准确时间默认到点提醒；明确传入 `--remind-at` 时，以显式提醒列表为准：
+全天待办会默认在当天 08:00 提醒。准确时间默认到点提醒；明确传入 `--remind-at` 时，以显式提醒列表为准：
 
 ```bash
 python3 kits/todos/scripts/todos.py add \
@@ -56,6 +80,7 @@ python3 kits/todos/scripts/todos.py add \
 ```bash
 python3 kits/todos/scripts/todos.py list
 python3 kits/todos/scripts/todos.py list --status pending --date 2026-12-15
+python3 kits/todos/scripts/todos.py list --category 工作
 python3 kits/todos/scripts/todos.py search 客户
 python3 kits/todos/scripts/todos.py show <todo-id>
 
@@ -82,7 +107,7 @@ python3 kits/todos/scripts/todos.py verify
 
 - 当前待办视图：`kits/todos/data/todos.md`
 - 月度历史：`kits/todos/data/history/YYYY-MM.md`
-- 机器入口：`python3 kits/todos/scripts/todos.py list|search|show|verify`。定时回顾用 `list --status all --json --read-only`。
+- 机器入口：`python3 kits/todos/scripts/todos.py list|search|show|category|verify`。定时回顾用 `list --status all --json --read-only`。
 
 综合日报和月报由 `schedules/` 通过这些公开入口读取待办。
 

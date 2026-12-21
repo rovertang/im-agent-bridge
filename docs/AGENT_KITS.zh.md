@@ -97,7 +97,7 @@ lark-channel-bridge kit sync --profile wx                     # 修复 AGENTS.md
 | --- | --- | --- | --- | --- |
 | `ideas` | 记想法 | 第一人称整理，确认后按年存 Markdown；同秒同名不覆盖 | `kits/ideas/data/YYYY/*.md` | Python 3.10+ |
 | `ledger` | 记账 | 简单/标准两种模式，SQLite 为唯一数据源，导出 CSV/Markdown | `kits/ledger/data/ledger.db` | Python 3.10+ |
-| `todos` | 记待办 | 增删改、完成、取消、改期；提醒用 bridge 定时任务 | `kits/todos/data/todos.db` | Python 3.10+，bridge 运行中 |
+| `todos` | 记待办 | 增删改、完成、取消、改期、自定义分类增删改查（含可改名默认兜底分类）；提醒用 bridge 定时任务 | `kits/todos/data/todos.db` | Python 3.10+，bridge 运行中 |
 | `collect` | 收集 | 文字、网页、文档、图片、视频、语音归档，带去重索引和暂存批次；语音只归档不转写 | `kits/collect/data/` | Python 3.10+；抓网页需要 `plugins/capture`（wxlink） |
 | `schedules` | 定时报告 | 按周期读取其它包的数据，成稿、落盘、回传微信 | `kits/schedules/data/` | Python 3.10+，其它包可选 |
 
